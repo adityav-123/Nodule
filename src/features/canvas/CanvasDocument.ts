@@ -1,6 +1,7 @@
 import { supabase } from '../../lib/supabase'
-import { draftKey, projectKey, readDrafts, removeDraft, writeDraft } from './draftDb'
-import type { CanvasItem, CanvasStatus, Draft } from './types'
+import { draftKey, projectKey, readDrafts, readUploads, removeDraft, removeUpload, writeDraft, writeUpload } from './draftDb'
+import { fileExtension, prepareImage } from './imageProcessing'
+import type { CanvasItem, CanvasStatus, Draft, UploadRecord, UploadState } from './types'
 
 type HistoryEntry = { before: CanvasItem[]; after: CanvasItem[]; key: string | null; time: number }
 
@@ -11,6 +12,7 @@ export type CanvasSnapshot = {
   error: string | null
   backupError: string | null
   conflicts: { id: string; local: CanvasItem; remote: CanvasItem | null }[]
+  uploads: UploadState[]
   canUndo: boolean
   canRedo: boolean
 }
@@ -32,6 +34,11 @@ export class CanvasDocument {
   private drafts = new Map<string, Draft>()
   private serverVersions = new Map<string, string>()
   private conflicts = new Map<string, CanvasItem | null>()
+  private uploads = new Map<string, UploadRecord>()
+  private uploadStates = new Map<string, UploadState>()
+  private missingSourceIds = new Set<string>()
+  private localUrls = new Map<string, string>()
+  private uploadQueue: Promise<void> = Promise.resolve()
   private listeners = new Set<() => void>()
   private undoStack: HistoryEntry[] = []
   private redoStack: HistoryEntry[] = []
@@ -45,7 +52,7 @@ export class CanvasDocument {
   private loadFailed = false
   private error: string | null = null
   private backupError: string | null = null
-  private snapshot: CanvasSnapshot = { items: [], ready: false, status: 'loading', error: null, backupError: null, conflicts: [], canUndo: false, canRedo: false }
+  private snapshot: CanvasSnapshot = { items: [], ready: false, status: 'loading', error: null, backupError: null, conflicts: [], uploads: [], canUndo: false, canRedo: false }
 
   constructor(readonly userId: string, readonly projectId: string) {}
 
@@ -62,7 +69,12 @@ export class CanvasDocument {
     window.addEventListener('online', this.handleOnline)
     window.addEventListener('beforeunload', this.handleBeforeUnload)
     document.addEventListener('visibilitychange', this.handleVisibility)
-    if (this.ready) { this.publish(); if (this.error) this.retry(); else void this.flush() }
+    if (this.ready) {
+      this.publish()
+      if (this.error) this.retry()
+      else void this.flush()
+      for (const id of this.uploads.keys()) this.enqueueUpload(id)
+    }
     else void this.load()
   }
 
@@ -75,15 +87,22 @@ export class CanvasDocument {
   }
 
   private releaseIfClean() {
-    if (this.active || this.drafts.size || this.pendingLocalWrites || this.saving) return
+    if (this.active || this.drafts.size || this.uploads.size || this.pendingLocalWrites || this.saving) return
     window.removeEventListener('online', this.handleOnline)
     window.removeEventListener('beforeunload', this.handleBeforeUnload)
     document.removeEventListener('visibilitychange', this.handleVisibility)
+    for (const url of this.localUrls.values()) URL.revokeObjectURL(url)
+    this.localUrls.clear()
     const key = `${this.userId}:${this.projectId}`
     if (retainedDocuments.get(key) === this) retainedDocuments.delete(key)
   }
 
-  private handleOnline = () => { this.publish(); if (this.error) this.retry(); else void this.flush() }
+  private handleOnline = () => {
+    this.publish()
+    if (this.error) this.retry()
+    else void this.flush()
+    for (const id of this.uploads.keys()) this.enqueueUpload(id)
+  }
   private handleVisibility = () => { if (document.visibilityState === 'hidden') void this.flush() }
   private handleBeforeUnload = (event: BeforeUnloadEvent) => {
     if (this.pendingLocalWrites || this.backupError) { event.preventDefault(); event.returnValue = '' }
@@ -92,9 +111,9 @@ export class CanvasDocument {
   private status(): CanvasStatus {
     if (!this.ready) return 'loading'
     if (this.conflicts.size) return 'conflict'
-    if (this.backupError || this.error) return 'error'
+    if (this.backupError || this.error || this.missingSourceIds.size || [...this.uploadStates.values()].some((upload) => upload.state === 'failed')) return 'error'
     if (!navigator.onLine) return 'offline'
-    if (this.saving || this.drafts.size) return 'saving'
+    if (this.saving || this.drafts.size || this.uploads.size) return 'saving'
     return 'saved'
   }
 
@@ -106,6 +125,7 @@ export class CanvasDocument {
       error: this.error,
       backupError: this.backupError,
       conflicts: [...this.conflicts.entries()].map(([id, remote]) => ({ id, local: this.items.get(id)!, remote })),
+      uploads: [...this.uploadStates.values()],
       canUndo: this.undoStack.length > 0,
       canRedo: this.redoStack.length > 0,
     }
@@ -119,9 +139,11 @@ export class CanvasDocument {
     this.publish()
     await this.writeQueue
     const memoryDrafts = new Map(this.drafts)
-    const [localResult, remoteResult] = await Promise.allSettled([
+    const memoryUploads = new Map(this.uploads)
+    const [localResult, remoteResult, uploadsResult] = await Promise.allSettled([
       readDrafts(projectKey(this.userId, this.projectId)),
       supabase.from('items').select(itemColumns).eq('project_id', this.projectId).eq('user_id', this.userId),
+      readUploads(projectKey(this.userId, this.projectId)),
     ])
     if (!this.active || revision !== this.loadRevision) return
 
@@ -129,6 +151,9 @@ export class CanvasDocument {
     this.drafts.clear()
     this.serverVersions.clear()
     this.conflicts.clear()
+    this.uploads.clear()
+    this.uploadStates.clear()
+    this.missingSourceIds.clear()
     this.error = null
     this.backupError = null
     this.loadFailed = false
@@ -169,9 +194,38 @@ export class CanvasDocument {
       }
     }
 
+    const availableUploads = new Map<string, UploadRecord>()
+    if (uploadsResult.status === 'fulfilled') {
+      for (const upload of uploadsResult.value) availableUploads.set(upload.item.id, upload)
+    } else {
+      this.backupError = 'Pending files could not load from local storage. Retry before closing this tab.'
+    }
+    for (const [id, upload] of memoryUploads) {
+      if (!availableUploads.has(id)) {
+        availableUploads.set(id, upload)
+        void this.queueWrite(() => writeUpload(upload))
+      }
+    }
+    for (const [id, upload] of availableUploads) {
+      if (upload.item.user_id !== this.userId || upload.item.project_id !== this.projectId) continue
+      this.uploads.set(id, upload)
+      this.uploadStates.set(id, { id, state: 'pending', error: null })
+      if (!this.items.has(id)) {
+        this.items.set(id, upload.item)
+        this.markDirty(upload.item)
+      }
+    }
+    for (const item of this.items.values()) {
+      if ((item.type === 'image' || item.type === 'file') && !item.storage_path && !item.deleted_at && !this.uploads.has(item.id)) {
+        this.missingSourceIds.add(item.id)
+        this.uploadStates.set(item.id, { id: item.id, state: 'failed', error: 'The local file source is missing. Add the file again, then delete this card.' })
+      }
+    }
+
     this.ready = true
     this.publish()
     if (this.drafts.size && !this.error) this.scheduleSave()
+    for (const id of this.uploads.keys()) this.enqueueUpload(id)
   }
 
   private queueWrite(operation: () => Promise<void>): Promise<boolean> {
@@ -210,6 +264,10 @@ export class CanvasDocument {
       after.push(updated)
       this.items.set(next.id, updated)
       this.markDirty(updated)
+      if ((updated.type === 'image' || updated.type === 'file') && !updated.storage_path && !this.uploads.has(updated.id)) {
+        if (updated.deleted_at) { this.missingSourceIds.delete(updated.id); this.uploadStates.delete(updated.id) }
+        else { this.missingSourceIds.add(updated.id); this.uploadStates.set(updated.id, { id: updated.id, state: 'failed', error: 'The local file source is missing. Add the file again, then delete this card.' }) }
+      }
     }
     if (record) {
       const last = this.undoStack.at(-1)
@@ -243,11 +301,144 @@ export class CanvasDocument {
     return item.id
   }
 
+  async addFiles(files: File[], x: number, y: number) {
+    if (!this.ready) return []
+    const ids: string[] = []
+    for (const [index, file] of files.entries()) {
+      const id = crypto.randomUUID()
+      const isImage = file.type.startsWith('image/') && file.type !== 'image/svg+xml'
+      const name = file.name || `Untitled file ${index + 1}`
+      const now = new Date().toISOString()
+      const item: CanvasItem = {
+        id, project_id: this.projectId, user_id: this.userId, type: isImage ? 'image' : 'file',
+        x: x + index * 28, y: y + index * 28, width: isImage ? 320 : 300, height: isImage ? 260 : 150,
+        z_index: Math.max(0, ...[...this.items.values()].map((entry) => entry.z_index)) + 1,
+        content: { name, caption: '', mime: file.type || 'application/octet-stream', bytes: file.size },
+        storage_path: null, created_at: now, updated_at: null, deleted_at: null,
+      }
+      const upload: UploadRecord = {
+        key: draftKey(this.userId, this.projectId, id), projectKey: projectKey(this.userId, this.projectId), item,
+        original: file, thumbnail: null,
+        originalPath: `${this.userId}/${this.projectId}/${id}.${fileExtension(name, file.type)}`,
+        thumbnailPath: null,
+      }
+      this.uploads.set(id, upload)
+      this.uploadStates.set(id, { id, state: 'pending', error: null })
+      await this.queueWrite(() => writeUpload(upload))
+      this.change(item)
+      ids.push(id)
+      this.enqueueUpload(id)
+    }
+    this.publish()
+    return ids
+  }
+
+  getLocalUrl(id: string) {
+    const existing = this.localUrls.get(id)
+    if (existing) return existing
+    const upload = this.uploads.get(id)
+    if (!upload) return null
+    const url = URL.createObjectURL(upload.original)
+    this.localUrls.set(id, url)
+    return url
+  }
+
+  hasPendingUpload(id: string) { return this.uploads.has(id) }
+
+  retryUpload(id: string) {
+    if (!this.uploads.has(id)) return
+    this.uploadStates.set(id, { id, state: 'pending', error: null })
+    this.publish()
+    this.enqueueUpload(id)
+  }
+
+  retryAllUploads() {
+    for (const id of this.uploads.keys()) this.retryUpload(id)
+  }
+
+  private enqueueUpload(id: string) {
+    this.uploadQueue = this.uploadQueue.then(() => this.processUpload(id)).catch((cause) => {
+      this.uploadStates.set(id, { id, state: 'failed', error: cause instanceof Error ? cause.message : 'Upload failed.' })
+      this.publish()
+    })
+  }
+
+  private async processUpload(id: string) {
+    const upload = this.uploads.get(id)
+    if (!upload || !navigator.onLine) return
+    const current = this.items.get(id)
+    if (current?.storage_path) {
+      if (!this.drafts.has(id) && this.serverVersions.has(id)) await this.clearUpload(id)
+      else void this.flush()
+      return
+    }
+
+    this.uploadStates.set(id, { id, state: 'uploading', error: null })
+    this.publish()
+    try {
+      let prepared = upload
+      if (upload.item.type === 'image' && !upload.item.content.imageWidth) {
+        try {
+          const image = await prepareImage(upload.original)
+          prepared = {
+            ...upload,
+            original: image.original,
+            thumbnail: image.thumbnail,
+            originalPath: `${this.userId}/${this.projectId}/${id}.${fileExtension(upload.item.content.name ?? '', image.original.type)}`,
+            thumbnailPath: image.thumbnail ? `${this.userId}/${this.projectId}/${id}-thumb.${fileExtension('thumb', image.thumbnail.type)}` : null,
+            item: { ...upload.item, content: { ...upload.item.content, imageWidth: image.width, imageHeight: image.height, mime: image.original.type || upload.item.content.mime, bytes: image.original.size } },
+          }
+        } catch { /* Keep the original file if this browser cannot decode it. */ }
+        this.uploads.set(id, prepared)
+        await this.queueWrite(() => writeUpload(prepared))
+      }
+
+      const bucket = supabase.storage.from('project-files')
+      const originalResult = await bucket.upload(prepared.originalPath, prepared.original, {
+        contentType: prepared.original.type || prepared.item.content.mime || 'application/octet-stream', upsert: true,
+      })
+      if (originalResult.error) throw originalResult.error
+      if (prepared.thumbnail && prepared.thumbnailPath) {
+        const thumbnailResult = await bucket.upload(prepared.thumbnailPath, prepared.thumbnail, { contentType: prepared.thumbnail.type, upsert: true })
+        if (thumbnailResult.error) throw thumbnailResult.error
+      }
+
+      const latest = this.items.get(id) ?? prepared.item
+      const readyItem: CanvasItem = {
+        ...latest, storage_path: prepared.originalPath,
+        content: { ...latest.content, mime: prepared.original.type || latest.content.mime, bytes: prepared.original.size,
+          imageWidth: prepared.item.content.imageWidth, imageHeight: prepared.item.content.imageHeight,
+          thumbPath: prepared.thumbnailPath ?? undefined },
+      }
+      prepared = { ...prepared, item: readyItem }
+      this.uploads.set(id, prepared)
+      await this.queueWrite(() => writeUpload(prepared))
+      this.apply([readyItem], false)
+      void this.flush()
+    } catch (cause) {
+      this.uploadStates.set(id, { id, state: 'failed', error: cause instanceof Error ? cause.message : 'Upload failed.' })
+      this.publish()
+    }
+  }
+
+  private async clearUpload(id: string) {
+    const upload = this.uploads.get(id)
+    if (!upload) return
+    const cleared = await this.queueWrite(() => removeUpload(upload.key))
+    if (!cleared) return
+    this.uploads.delete(id)
+    this.uploadStates.delete(id)
+    const url = this.localUrls.get(id)
+    if (url) { URL.revokeObjectURL(url); this.localUrls.delete(id) }
+    this.publish()
+  }
+
   duplicate(ids: string[]) {
     const maxZ = Math.max(0, ...[...this.items.values()].map((item) => item.z_index))
     const now = new Date().toISOString()
     const copies = ids.map((id) => this.items.get(id)).filter((item): item is CanvasItem => Boolean(item && !item.deleted_at))
       .map((item, index) => ({ ...item, id: crypto.randomUUID(), x: item.x + 24, y: item.y + 24, z_index: maxZ + index + 1, created_at: now, updated_at: null, content: { ...item.content } }))
+    if (copies.some((item) => (item.type === 'image' || item.type === 'file') && !item.storage_path)) return []
     this.changeMany(copies)
     return copies.map((item) => item.id)
   }
@@ -287,6 +478,7 @@ export class CanvasDocument {
 
     for (const [id, draft] of [...this.drafts]) {
       if (this.conflicts.has(id)) continue
+      if ((draft.item.type === 'image' || draft.item.type === 'file') && !draft.item.storage_path && !draft.item.deleted_at) continue
       try {
         const item = draft.item
         const values = { x: item.x, y: item.y, width: item.width, height: item.height, z_index: item.z_index, content: item.content, deleted_at: item.deleted_at }
@@ -315,6 +507,7 @@ export class CanvasDocument {
             this.error = 'Cloud save completed, but the local draft could not be cleared. Retry to finish syncing.'
             break
           }
+          if (this.uploads.has(id) && saved.storage_path) await this.clearUpload(id)
         } else {
           const rebased = { ...current, baseUpdatedAt: saved.updated_at, item: { ...current.item, updated_at: saved.updated_at, created_at: saved.created_at } }
           this.drafts.set(id, rebased)
@@ -327,7 +520,7 @@ export class CanvasDocument {
     }
     this.saving = false
     this.publish()
-    if (this.drafts.size && !this.error && this.conflicts.size < this.drafts.size && this.active) this.scheduleSave()
+    if (this.active && !this.error && [...this.drafts].some(([id, draft]) => !this.conflicts.has(id) && !((draft.item.type === 'image' || draft.item.type === 'file') && !draft.item.storage_path && !draft.item.deleted_at))) this.scheduleSave()
   }
 
   private async recordConflict(id: string) {
@@ -376,6 +569,6 @@ export class CanvasDocument {
     this.error = null
     this.backupError = null
     if (this.loadFailed || !this.ready) void this.load()
-    else { this.publish(); void this.flush() }
+    else { this.publish(); void this.flush(); this.retryAllUploads() }
   }
 }

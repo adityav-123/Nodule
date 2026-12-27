@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { projectKey, readDrafts } from '../canvas/draftDb'
+import { projectKey, readDrafts, readUploads } from '../canvas/draftDb'
 import { supabase } from '../../lib/supabase'
 
 export type Project = {
@@ -160,13 +160,24 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     set({ busyId: id })
     try {
       const localDrafts = await readDrafts(projectKey(ownerId, id))
-      if (localDrafts.length) throw new Error('This project still has local changes. Open it and wait for Saved before duplicating.')
-      const { data, error } = await supabase.rpc('duplicate_project', { source_project_id: id })
-      if (error) throw error
-      const project = data as Project
+      const localUploads = await readUploads(projectKey(ownerId, id))
+      if (localDrafts.length || localUploads.length) throw new Error('This project still has local changes. Open it and wait for Saved before duplicating.')
+      const { data: items, error: itemsError } = await supabase.from('items')
+        .select('id, type, x, y, width, height, z_index, content, storage_path')
+        .eq('project_id', id).is('deleted_at', null)
+      if (itemsError) throw itemsError
+      let project: Project
+      if ((items ?? []).some((item) => item.storage_path)) {
+        project = await duplicateWithMedia(source, ownerId, items as CopyItem[])
+      } else {
+        const { data, error } = await supabase.rpc('duplicate_project', { source_project_id: id })
+        if (error) throw error
+        project = data as Project
+      }
       if (get().ownerId === ownerId) {
         rememberSelection(ownerId, project.id)
         set((state) => ({ projects: [project, ...state.projects], selectedId: project.id, view: 'projects', query: '', loadRevision: state.loadRevision + 1 }))
+        void get().refreshProject(project.id)
       }
       return project
     } finally {
@@ -190,6 +201,69 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     get().select(id)
   },
 }))
+
+type CopyItem = {
+  type: string
+  x: number
+  y: number
+  width: number
+  height: number
+  z_index: number
+  content: Record<string, unknown>
+  storage_path: string | null
+}
+
+async function duplicateWithMedia(source: Project, ownerId: string, items: CopyItem[]): Promise<Project> {
+  const { data: created, error: createError } = await supabase.from('projects')
+    .insert({ title: `${source.title.slice(0, 195)} copy` }).select(columns).single()
+  if (createError) throw createError
+  const copiedPaths: string[] = []
+  const bucket = supabase.storage.from('project-files')
+
+  try {
+    const rows = []
+    for (const item of items) {
+      const itemId = crypto.randomUUID()
+      const content = { ...item.content }
+      let path = item.storage_path
+      if (path) {
+        const extension = path.split('.').at(-1)?.replace(/[^a-z0-9]/gi, '') || 'bin'
+        const destination = `${ownerId}/${created.id}/${itemId}.${extension}`
+        const { error } = await bucket.copy(path, destination)
+        if (error) throw error
+        copiedPaths.push(destination)
+        path = destination
+
+        if (typeof content.thumbPath === 'string') {
+          const thumbExtension = content.thumbPath.split('.').at(-1)?.replace(/[^a-z0-9]/gi, '') || 'webp'
+          const thumbDestination = `${ownerId}/${created.id}/${itemId}-thumb.${thumbExtension}`
+          const result = await bucket.copy(content.thumbPath, thumbDestination)
+          if (result.error) throw result.error
+          copiedPaths.push(thumbDestination)
+          content.thumbPath = thumbDestination
+        }
+      } else if (item.type === 'image' || item.type === 'file' || item.type === 'voice') {
+        throw new Error('A media item is still uploading. Wait for Saved and try again.')
+      }
+      rows.push({ id: itemId, project_id: created.id, user_id: ownerId, type: item.type,
+        x: item.x, y: item.y, width: item.width, height: item.height, z_index: item.z_index,
+        content, storage_path: path })
+    }
+
+    if (rows.length) {
+      const { error } = await supabase.from('items').insert(rows)
+      if (error) throw error
+    }
+    const { data: updated, error: refreshError } = await supabase.from('projects').select(columns).eq('id', created.id).single()
+    return refreshError ? created as Project : updated as Project
+  } catch (cause) {
+    const cleanup = copiedPaths.length ? await bucket.remove(copiedPaths) : null
+    const trashed = await supabase.from('projects').update({ deleted_at: new Date().toISOString() }).eq('id', created.id)
+    const reason = cause instanceof Error ? cause.message : 'The copy failed.'
+    if (cleanup?.error || trashed.error) throw new Error(`${reason} The incomplete copy may need cleanup in Supabase.`)
+    throw new Error(`${reason} The incomplete copy was moved to Trash.`)
+  }
+}
 
 async function updateProject(
   get: () => ProjectState,

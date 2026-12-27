@@ -132,6 +132,7 @@ code { font-size: .9em; padding: 2px 3px; background: #eee; }
 .dialog-actions .primary-button { min-height: 36px; }
 
 .canvas-viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; cursor: default; }
+.canvas-viewport.drop-active::after { content: "Drop files to add them"; position: absolute; z-index: 45; inset: 10px; display: grid; place-items: center; border: 2px dashed #777; background: #fffffff2; color: #333; font-size: 15px; pointer-events: none; }
 .canvas-grid { position: absolute; inset: 0; background: #fff; pointer-events: none; }
 .canvas-stage { position: absolute; inset: 0; transform-origin: 0 0; }
 .canvas-item { position: absolute; top: 0; left: 0; display: flex; flex-direction: column; min-width: 140px; min-height: 90px; overflow: hidden; border: 1px solid #d5d5d5; background: #fff; }
@@ -157,6 +158,24 @@ code { font-size: .9em; padding: 2px 3px; background: #eee; }
 .rich-toolbar button:hover { background: #e8e8e8; }
 .toolbar-divider { height: 16px; width: 1px; margin: 0 3px; background: #d7d7d7; }
 .rich-editor { flex: 1; min-height: 0; padding: 12px 15px 18px; overflow: auto; outline: 0; font-size: 14px; line-height: 1.5; }
+.visually-hidden { display: none; }
+.media-item-body, .media-card { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+.image-preview { display: grid; place-items: center; flex: 1; min-height: 0; overflow: hidden; background: #f5f5f5; }
+.image-preview img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.image-preview > span { padding: 12px; color: #888; font-size: 11px; text-align: center; }
+.image-caption { flex: none; width: 100%; height: 32px; padding: 0 11px; border: 0; border-top: 1px solid #e1e1e1; outline: 0; background: transparent; color: inherit; font-size: 11px; }
+.image-caption:focus { background: #f8f8f8; }
+.image-caption::placeholder { color: #999; }
+.file-preview { display: flex; align-items: center; gap: 14px; flex: 1; min-height: 0; padding: 13px; }
+.file-type { display: grid; place-items: center; flex: 0 0 48px; height: 58px; border: 1px solid #b9b9b9; background: #f8f8f8; color: #555; font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+.file-details { display: flex; flex-direction: column; min-width: 0; gap: 5px; }
+.file-details strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; font-weight: 580; }
+.file-details span { color: #888; font-size: 10px; }
+.media-footer { display: flex; align-items: center; gap: 4px; min-height: 26px; flex: none; padding: 0 7px; border-top: 1px solid #e1e1e1; }
+.media-footer > span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #888; font-size: 9px; }
+.media-footer button { flex: none; padding: 3px 5px; border: 0; background: transparent; color: #555; font-size: 10px; }
+.media-footer button:hover { text-decoration: underline; }
+.media-error { margin: 0; padding: 4px 7px; border-top: 1px solid #e1e1e1; color: #8b3030; font-size: 9px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .canvas-tools, .selection-tools { position: absolute; z-index: 30; display: flex; align-items: center; flex-wrap: wrap; gap: 3px; padding: 5px; border: 1px solid #d8d8d8; background: #fff; box-shadow: 0 2px 8px #0000000d; }
 .canvas-tools { top: 15px; left: 15px; max-width: calc(100% - 30px); }
 .canvas-tools button, .selection-tools button { min-height: 29px; padding: 4px 9px; border: 0; background: transparent; color: #333; white-space: nowrap; font-size: 11px; }
@@ -168,9 +187,10 @@ code { font-size: .9em; padding: 2px 3px; background: #eee; }
 .canvas-empty-state { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(90%, 390px); text-align: center; pointer-events: none; }
 .canvas-empty-state h2 { margin: 0; font-size: clamp(25px, 4vw, 34px); line-height: 1.15; letter-spacing: -.05em; font-weight: 550; }
 .canvas-empty-state > p:last-child { margin: 12px 0 0; color: #888; font-size: 12px; line-height: 1.5; }
-.canvas-notice, .canvas-conflict { position: absolute; z-index: 35; right: 16px; display: flex; align-items: center; gap: 9px; max-width: min(520px, calc(100% - 32px)); padding: 10px 12px; border: 1px solid #bbb; background: #fff; color: #444; font-size: 11px; line-height: 1.4; }
-.canvas-notice { top: 64px; }
-.canvas-conflict { bottom: 70px; flex-wrap: wrap; }
+.canvas-messages { position: absolute; z-index: 35; top: 64px; right: 16px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: min(520px, calc(100% - 32px)); }
+.canvas-notice, .canvas-conflict { display: flex; align-items: center; gap: 9px; padding: 10px 12px; border: 1px solid #bbb; background: #fff; color: #444; font-size: 11px; line-height: 1.4; }
+.canvas-notice { max-width: 100%; }
+.canvas-conflict { position: absolute; z-index: 35; right: 16px; bottom: 70px; max-width: min(520px, calc(100% - 32px)); flex-wrap: wrap; }
 .canvas-conflict strong { font-weight: 650; }
 .canvas-notice button, .canvas-conflict button { flex: none; padding: 3px 7px; border: 1px solid #bbb; background: #fff; color: #222; font-size: 11px; }
 .canvas-notice button:hover, .canvas-conflict button:hover { border-color: #333; }
@@ -219,6 +239,7 @@ code { font-size: .9em; padding: 2px 3px; background: #eee; }
   .rename-dialog input:focus { border-color: #eee; box-shadow: 0 0 0 1px #eee; }
   .workspace-alert { background: #302626; color: #e5bebe; border-color: #5a3d3d; }
   .canvas-grid, .canvas-item, .canvas-tools, .selection-tools, .canvas-notice, .canvas-conflict { background: #181818; }
+  .canvas-viewport.drop-active::after { background: #181818ed; color: #eee; border-color: #aaa; }
   .canvas-item { border-color: #4a4a4a; }
   .canvas-item.is-selected { border-color: #f1f1f1; outline-color: #f1f1f1; }
   .thought-note { background: #292929; }
@@ -231,6 +252,12 @@ code { font-size: .9em; padding: 2px 3px; background: #eee; }
   .canvas-tools, .selection-tools, .canvas-notice, .canvas-conflict { border-color: #4a4a4a; color: #ddd; }
   .canvas-notice button, .canvas-conflict button { background: #252525; color: #eee; border-color: #666; }
   .rich-content mark[data-tone="grey"], .rich-editor mark[data-tone="grey"] { background: #aaa; color: #111; }
+  .image-preview, .file-type { background: #252525; }
+  .file-type { border-color: #666; color: #ddd; }
+  .image-caption, .media-footer, .media-error { border-color: #424242; }
+  .image-caption:focus { background: #252525; }
+  .media-footer button { color: #ddd; }
+  .media-error { color: #e5aaaa; }
 }
 
 @media (prefers-reduced-motion: reduce) {

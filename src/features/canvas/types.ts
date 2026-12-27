@@ -2,13 +2,23 @@ export type CanvasItem = {
   id: string
   project_id: string
   user_id: string
-  type: 'text' | 'note'
+  type: 'text' | 'note' | 'image' | 'file'
   x: number
   y: number
   width: number
   height: number
   z_index: number
-  content: { html?: string; text?: string }
+  content: {
+    html?: string
+    text?: string
+    name?: string
+    caption?: string
+    mime?: string
+    bytes?: number
+    imageWidth?: number
+    imageHeight?: number
+    thumbPath?: string
+  }
   storage_path: string | null
   created_at: string
   updated_at: string | null
@@ -24,3 +34,15 @@ export type Draft = {
 }
 
 export type CanvasStatus = 'loading' | 'saving' | 'saved' | 'offline' | 'conflict' | 'error'
+
+export type UploadRecord = {
+  key: string
+  projectKey: string
+  item: CanvasItem
+  original: Blob
+  thumbnail: Blob | null
+  originalPath: string
+  thumbnailPath: string | null
+}
+
+export type UploadState = { id: string; state: 'pending' | 'uploading' | 'failed'; error: string | null }

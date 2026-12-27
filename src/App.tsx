@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import Brand from './components/Brand'
+import { clearSignedMediaUrls } from './features/canvas/mediaUrl'
 import Workspace from './features/projects/Workspace'
 import { navigate } from './lib/navigation'
 import { isConfigured, supabase } from './lib/supabase'
@@ -46,7 +47,7 @@ function useAuth() {
       setSession(nextSession)
       setLoading(false)
       if (event === 'PASSWORD_RECOVERY') navigate('/reset-password')
-      if (event === 'SIGNED_OUT') navigate('/auth')
+      if (event === 'SIGNED_OUT') { clearSignedMediaUrls(); navigate('/auth') }
     })
 
     void supabase.auth.getSession().then(({ data, error }) => {

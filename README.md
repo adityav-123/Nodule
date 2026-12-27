@@ -1,6 +1,6 @@
 # Nodule
 
-A quiet place for project ideas. This repository is currently at **phase 3**: authentication, project management, and a freeform canvas for text and thought notes with local draft recovery.
+A quiet place for project ideas. This repository is currently at **phase 4**: authentication, project management, and a freeform canvas for text, thought notes, images, and files with local draft recovery.
 
 ## Local setup
 
@@ -56,4 +56,16 @@ Apply [`supabase/migrations/202612270002_canvas.sql`](supabase/migrations/202612
 4. Edit a note and refresh immediately. The local IndexedDB draft should reappear, then sync to Supabase. Wait for **Saved**, refresh again, and confirm the edit remains. In Supabase Table Editor, check that `items` contains only your changed item rows and that the project moves to the top of Recent after an item edit.
 5. Open the same item in two tabs. Edit and save it in the first tab; then edit the stale copy in the second. The second tab should show a conflict and keep its local draft until you choose **Keep mine** or **Use latest**.
 
-Local drafts are stored per user and project in IndexedDB. If cloud sync fails, Nodule keeps the draft and shows a retry message. Full offline project browsing and media uploads arrive in later phases.
+Local drafts are stored per user and project in IndexedDB. If cloud sync fails, Nodule keeps the draft and shows a retry message. Full offline project browsing, voice notes, and link cards arrive in later phases.
+
+## Phase 4 test
+
+No new SQL, key, or package is needed. The existing private `project-files` bucket and its RLS policies handle uploads under `{user_id}/{project_id}/`.
+
+1. Paste a screenshot into a project, drag an image and a PDF onto the canvas, then use **+ Image / File** to pick another file. Each action should make a card. Add an image caption and wait for **Saved**.
+2. Refresh. Images should show their thumbnails and retain captions; file cards should download. In Supabase Storage, check that originals and image thumbnails are under your user ID and project ID. Try a large image (over 2 MB): Nodule should compress it in the browser when that makes the file smaller.
+3. In browser DevTools, block network access before adding a file. The card should remain locally. Reconnect and use **Retry uploads** if needed; the upload must become **Saved** without reselecting the file. If Storage rejects an upload, the card should show the reason and a **Retry** control.
+4. Duplicate an uploaded image or file item, then duplicate the whole project. Move the original project to Trash. The copy's media should still display and download from its own project folder.
+5. With two test accounts, run `npm run test:rls` again. It now also checks that account B cannot copy account A's private file into B's project. The live test needs both accounts' credentials set in your shell as described above.
+
+Large images are processed in the browser and displayed from thumbnails. The original or compressed upload remains private; the canvas obtains short-lived signed URLs only for visible images and downloads.

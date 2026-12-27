@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { canvasDocument } from './CanvasDocument'
+import MediaCard from './MediaCard'
 import { sanitizeHtml } from './richText'
 import type { CanvasItem, CanvasStatus } from './types'
 
@@ -34,6 +35,7 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
   const snapshot = useSyncExternalStore(documentModel.subscribe, documentModel.getSnapshot)
   const viewportRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const viewRef = useRef<View>({ x: 0, y: 0, zoom: 1 })
   const dragRef = useRef<Drag | null>(null)
   const spaceHeld = useRef(false)
@@ -43,6 +45,9 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
   const [size, setSize] = useState({ width: 1, height: 1 })
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [dropActive, setDropActive] = useState(false)
+  const [captureError, setCaptureError] = useState('')
+  const [capturing, setCapturing] = useState(false)
 
   const setViewport = useCallback((next: View) => {
     viewRef.current = next
@@ -79,6 +84,23 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
   }, [snapshot.items, size, view])
   const liveItems = snapshot.items.filter((item) => !item.deleted_at)
   const selectedItems = liveItems.filter((item) => selectedIds.includes(item.id))
+  const selectedMediaPending = selectedItems.some((item) => (item.type === 'image' || item.type === 'file') && !item.storage_path)
+  const failedUploads = snapshot.uploads.filter((upload) => upload.state === 'failed')
+
+  async function captureFiles(files: File[], point = creationPoint()) {
+    if (!files.length) return
+    setCaptureError('')
+    setCapturing(true)
+    try {
+      const ids = await documentModel.addFiles(files, point.x, point.y)
+      if (ids.length) setSelectedIds(ids)
+      else setCaptureError('The canvas is still loading. Try adding the file again.')
+    } catch (cause) {
+      setCaptureError(cause instanceof Error ? cause.message : 'Could not add these files.')
+    } finally {
+      setCapturing(false)
+    }
+  }
 
   function worldPoint(clientX: number, clientY: number) {
     const rect = viewportRef.current!.getBoundingClientRect()
@@ -138,7 +160,10 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
       const modifier = event.metaKey || event.ctrlKey
       if (modifier && event.key.toLowerCase() === 'z') { event.preventDefault(); event.shiftKey ? documentModel.redo() : documentModel.undo() }
       else if (modifier && event.key.toLowerCase() === 'y') { event.preventDefault(); documentModel.redo() }
-      else if (modifier && event.key.toLowerCase() === 'd' && selectedIds.length) { event.preventDefault(); setSelectedIds(documentModel.duplicate(selectedIds)) }
+      else if (modifier && event.key.toLowerCase() === 'd' && selectedIds.length) {
+        event.preventDefault()
+        if (!selectedIds.some((id) => { const item = snapshot.items.find((entry) => entry.id === id); return item && (item.type === 'image' || item.type === 'file') && !item.storage_path })) setSelectedIds(documentModel.duplicate(selectedIds))
+      }
       else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedIds.length) { event.preventDefault(); documentModel.remove(selectedIds); setSelectedIds([]); setEditingId(null) }
     }
     const up = (event: KeyboardEvent) => { if (event.code === 'Space') spaceHeld.current = false }
@@ -147,12 +172,20 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
     window.addEventListener('keyup', up)
     window.addEventListener('blur', blur)
     return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); window.removeEventListener('blur', blur) }
-  }, [documentModel, selectedIds])
+  }, [documentModel, selectedIds, snapshot.items])
 
   useEffect(() => {
     const paste = (event: ClipboardEvent) => {
       if (isEditingTarget(event.target) || !snapshot.ready) return
-      if (event.clipboardData?.files.length) return // Image and file capture arrives in phase 4.
+      const pastedFiles = [...(event.clipboardData?.files ?? [])]
+      if (!pastedFiles.length) for (const entry of [...(event.clipboardData?.items ?? [])]) {
+        if (entry.kind === 'file') { const file = entry.getAsFile(); if (file) pastedFiles.push(file) }
+      }
+      if (pastedFiles.length) {
+        event.preventDefault()
+        void captureFiles(pastedFiles)
+        return
+      }
       const text = event.clipboardData?.getData('text/plain')
       if (!text) return
       event.preventDefault()
@@ -242,7 +275,15 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
   }
 
   const conflict = snapshot.conflicts[0]
-  return <div className="canvas-viewport" ref={viewportRef} onPointerDown={(event) => {
+  return <div className={`canvas-viewport ${dropActive ? 'drop-active' : ''}`} ref={viewportRef} onDragOver={(event) => {
+    if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDropActive(true) }
+  }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropActive(false) }}
+    onDrop={(event) => {
+      event.preventDefault()
+      setDropActive(false)
+      const point = worldPoint(event.clientX, event.clientY)
+      void captureFiles([...event.dataTransfer.files], { x: Math.round(point.x), y: Math.round(point.y) })
+    }} onPointerDown={(event) => {
     if (event.target !== event.currentTarget && event.target !== stageRef.current) return
     if (spaceHeld.current || event.button === 1) beginPan(event)
     else if (event.button === 0) { setSelectedIds([]); setEditingId(null) }
@@ -257,10 +298,12 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
       {visibleItems.map((item) => <div key={item.id} data-canvas-item={item.id} className={`canvas-item ${item.type === 'note' ? 'thought-note' : 'text-item'} ${selectedIds.includes(item.id) ? 'is-selected' : ''}`}
         style={{ width: item.width, height: item.height, zIndex: item.z_index, transform: `translate3d(${item.x}px, ${item.y}px, 0)` }}
         onPointerDown={(event) => { if (event.target === event.currentTarget) { event.stopPropagation(); setSelectedIds(event.shiftKey ? selectedIds.includes(item.id) ? selectedIds.filter((id) => id !== item.id) : [...selectedIds, item.id] : [item.id]) } }}>
-        <div className="item-handle" onPointerDown={(event) => beginMove(event, item)} aria-label={`Move ${item.type === 'note' ? 'thought note' : 'text box'}`}>
-          <span>{item.type === 'note' ? 'THOUGHT' : 'TEXT'}</span><span className="item-grip" aria-hidden="true">⋮⋮</span>
+        <div className="item-handle" onPointerDown={(event) => beginMove(event, item)} aria-label={`Move ${item.type} item`}>
+          <span>{item.type === 'note' ? 'THOUGHT' : item.type.toUpperCase()}</span><span className="item-grip" aria-hidden="true">⋮⋮</span>
         </div>
-        {item.type === 'note' ? <textarea className="note-body" aria-label="Thought note" placeholder="What were you thinking?" value={item.content.text ?? ''} onPointerDown={(event) => { if (spaceHeld.current) { event.stopPropagation(); beginPan(event) } }}
+        {item.type === 'image' || item.type === 'file' ? <div className="media-item-body" onPointerDown={(event) => { event.stopPropagation(); if (spaceHeld.current) beginPan(event); else setSelectedIds(event.shiftKey ? selectedIds.includes(item.id) ? selectedIds.filter((id) => id !== item.id) : [...selectedIds, item.id] : [item.id]) }}>
+          <MediaCard item={item} documentModel={documentModel} upload={snapshot.uploads.find((upload) => upload.id === item.id)} onFocus={() => setSelectedIds([item.id])} />
+        </div> : item.type === 'note' ? <textarea className="note-body" aria-label="Thought note" placeholder="What were you thinking?" value={item.content.text ?? ''} onPointerDown={(event) => { if (spaceHeld.current) { event.stopPropagation(); beginPan(event) } }}
           onFocus={() => setSelectedIds([item.id])} onChange={(event) => documentModel.change({ ...item, content: { ...item.content, text: event.target.value } }, `note:${item.id}`)} />
           : editingId === item.id ? <Suspense fallback={<div className="item-body">Opening editor…</div>}><RichTextEditor html={item.content.html ?? ''}
             onChange={(html) => documentModel.change({ ...item, content: { ...item.content, html } }, `text:${item.id}`)} onFinish={() => setEditingId(null)} /></Suspense>
@@ -273,6 +316,8 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
     <div className="canvas-tools" onPointerDown={(event) => event.stopPropagation()}>
       <button type="button" onClick={() => addItem('text')} disabled={!snapshot.ready}>+ Text</button>
       <button type="button" onClick={() => addItem('note')} disabled={!snapshot.ready}>+ Thought</button>
+      <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!snapshot.ready}>+ Image / File</button>
+      <input ref={fileInputRef} className="visually-hidden" type="file" multiple onChange={(event) => { void captureFiles([...(event.target.files ?? [])]); event.target.value = '' }} />
       <span className="tool-separator" />
       <button type="button" onClick={() => { setEditingId(null); documentModel.undo() }} disabled={!snapshot.canUndo} title="Undo (Ctrl/⌘ Z)">↶</button>
       <button type="button" onClick={() => { setEditingId(null); documentModel.redo() }} disabled={!snapshot.canRedo} title="Redo (Ctrl/⌘ Shift Z)">↷</button>
@@ -285,13 +330,18 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
       <span>{selectedItems.length} selected</span>
       <button type="button" onClick={() => layer('front')}>To front</button>
       <button type="button" onClick={() => layer('back')}>To back</button>
-      <button type="button" onClick={() => setSelectedIds(documentModel.duplicate(selectedIds))}>Duplicate</button>
+      <button type="button" onClick={() => setSelectedIds(documentModel.duplicate(selectedIds))} disabled={selectedMediaPending} title={selectedMediaPending ? 'Wait for upload to finish' : undefined}>Duplicate</button>
       <button type="button" onClick={() => { documentModel.remove(selectedIds); setSelectedIds([]) }}>Delete</button>
     </div>}
 
-    {snapshot.ready && liveItems.length === 0 && <div className="canvas-empty-state"><p className="eyebrow">A blank canvas</p><h2>Paste text to start.</h2><p>Double-click for a text box, or add a thought note above.</p></div>}
-    {snapshot.error && <div className="canvas-notice" role="alert">Cloud sync needs attention: {snapshot.error}<button type="button" onClick={() => documentModel.retry()}>Retry</button></div>}
-    {snapshot.backupError && <div className="canvas-notice" role="alert">Local backup needs attention: {snapshot.backupError}<button type="button" onClick={() => documentModel.retry()}>Retry</button></div>}
+    {snapshot.ready && liveItems.length === 0 && <div className="canvas-empty-state"><p className="eyebrow">A blank canvas</p><h2>Paste anything to start.</h2><p>Drop an image or file, double-click for text, or add a thought note above.</p></div>}
+    {(capturing || snapshot.error || snapshot.backupError || captureError || failedUploads.length > 0) && <div className="canvas-messages">
+      {capturing && <div className="canvas-notice" role="status">Adding files to local backup…</div>}
+      {snapshot.error && <div className="canvas-notice" role="alert">Cloud sync needs attention: {snapshot.error}<button type="button" onClick={() => documentModel.retry()}>Retry</button></div>}
+      {snapshot.backupError && <div className="canvas-notice" role="alert">Local backup needs attention: {snapshot.backupError}<button type="button" onClick={() => documentModel.retry()}>Retry</button></div>}
+      {captureError && <div className="canvas-notice" role="alert">{captureError}<button type="button" onClick={() => setCaptureError('')}>Dismiss</button></div>}
+      {failedUploads.length > 0 && <div className="canvas-notice" role="alert">{failedUploads.length} file upload{failedUploads.length === 1 ? '' : 's'} need attention.<button type="button" onClick={() => documentModel.retryAllUploads()}>Retry uploads</button></div>}
+    </div>}
     {conflict && <div className="canvas-conflict" role="alert"><strong>Another tab changed this item.</strong><span>Your local version is still safe. {snapshot.conflicts.length > 1 ? `${snapshot.conflicts.length} items need review.` : ''}</span>
       <button type="button" onClick={() => void documentModel.keepMine(conflict.id)}>Keep mine</button><button type="button" onClick={() => void documentModel.useRemote(conflict.id)}>Use latest</button></div>}
   </div>

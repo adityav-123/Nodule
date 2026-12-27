@@ -36,6 +36,8 @@ async function main() {
 
   const path = `${aId}/${project.id}/isolation-${crypto.randomUUID()}.txt`
   let copyId = null
+  let bProjectId = null
+  let bCopyPath = null
   try {
     const { data: item, error: itemError } = await a.from('items')
       .insert({ project_id: project.id, type: 'text', content: { text: 'Private test item' } })
@@ -90,11 +92,20 @@ async function main() {
       .upload(`${aId}/${project.id}/intrusion-${crypto.randomUUID()}.txt`, new Blob(['no']))
     assert.ok(otherUpload.error, 'Account B uploaded into account A project folder')
 
+    const bProject = await b.from('projects').insert({ title: 'RLS copy check' }).select('id').single()
+    if (bProject.error) throw bProject.error
+    bProjectId = bProject.data.id
+    bCopyPath = `${bId}/${bProjectId}/stolen-${crypto.randomUUID()}.txt`
+    const otherCopy = await b.storage.from('project-files').copy(path, bCopyPath)
+    assert.ok(otherCopy.error, 'Account B copied account A file into its own project')
+
     console.log('PASS: Account B cannot read, change, or duplicate account A projects, items, or files.')
   } finally {
     await a.storage.from('project-files').remove([path])
     await a.from('projects').update({ deleted_at: new Date().toISOString() }).eq('id', project.id)
     if (copyId) await a.from('projects').update({ deleted_at: new Date().toISOString() }).eq('id', copyId)
+    if (bCopyPath) await b.storage.from('project-files').remove([bCopyPath])
+    if (bProjectId) await b.from('projects').update({ deleted_at: new Date().toISOString() }).eq('id', bProjectId)
     console.log('Test project moved to account A Trash:', project.id)
   }
 }
