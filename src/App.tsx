@@ -8,6 +8,15 @@ import { isConfigured, supabase } from './lib/supabase'
 
 type AuthMode = 'signin' | 'signup' | 'magic' | 'forgot'
 
+function authRedirectUrl(path: string) {
+  try {
+    const origin = new URL(import.meta.env.VITE_PUBLIC_SITE_URL || window.location.origin).origin
+    return new URL(path, origin).toString()
+  } catch {
+    return new URL(path, window.location.origin).toString()
+  }
+}
+
 function authErrorMessage(cause: unknown, mode: AuthMode) {
   if (!(cause instanceof Error)) return 'Something went wrong. Please try again.'
 
@@ -116,7 +125,7 @@ function AuthScreen() {
         const { data, error: authError } = await supabase.auth.signUp({
           email,
           password,
-          options: { emailRedirectTo: `${window.location.origin}/app` },
+          options: { emailRedirectTo: authRedirectUrl('/app') },
         })
         if (authError) throw authError
         if (data.session) navigate('/app')
@@ -125,7 +134,7 @@ function AuthScreen() {
         const { error: authError } = await supabase.auth.signInWithOtp({
           email,
           options: {
-            emailRedirectTo: `${window.location.origin}/app`,
+            emailRedirectTo: authRedirectUrl('/app'),
             shouldCreateUser: false,
           },
         })
@@ -133,7 +142,7 @@ function AuthScreen() {
         setMessage('Check your email for a sign-in link.')
       } else {
         const { error: authError } = await supabase.auth.resetPasswordForEmail(email, {
-          redirectTo: `${window.location.origin}/reset-password`,
+          redirectTo: authRedirectUrl('/reset-password'),
         })
         if (authError) throw authError
         setMessage('If an account exists for that email, you’ll receive a reset link.')
