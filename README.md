@@ -69,3 +69,15 @@ No new SQL, key, or package is needed. The existing private `project-files` buck
 5. With two test accounts, run `npm run test:rls` again. It now also checks that account B cannot copy account A's private file into B's project. The live test needs both accounts' credentials set in your shell as described above.
 
 Large images are processed in the browser and displayed from thumbnails. The original or compressed upload remains private; the canvas obtains short-lived signed URLs only for visible images and downloads.
+
+## Canvas tools update
+
+Before deploying this update, run [`supabase/migrations/202612270003_canvas_tools.sql`](supabase/migrations/202612270003_canvas_tools.sql) in your existing Supabase project's SQL Editor. It allows category boxes, pen strokes, and connection arrows in the `items` table. The existing RLS policies and private Storage rules still apply. No new environment variable or package is needed. Redeploy Vercel after the SQL succeeds.
+
+To test the update:
+
+1. Open and refresh a project with several items spread across the canvas. The saved work should open centered. Use the right-side slider and its buttons for precise zoom; **Fit all** should still work.
+2. Add a **Category**, rename it, and paste a screenshot or text while the pointer is inside it. Drag the category: its contents should move with it. Collapse and expand it, then refresh; the title, size, position, and contents should persist. Deleting a category leaves its contents on the canvas.
+3. Select **Pen**, choose a width, draw a line, then use **Eraser** on it. Undo and redo both actions. Refresh after drawing to confirm it saved.
+4. Shift-click two cards and choose **Connect**. Move either card; the arrow should follow. Select and delete the arrow. Duplicate a project containing categories, strokes, and arrows; the copy should keep the right connections and category contents.
+5. Verify two-account isolation with `npm run test:rls` using the test account credentials described above. The new types use the same RLS-protected `items` table, and the existing test also checks private file access.

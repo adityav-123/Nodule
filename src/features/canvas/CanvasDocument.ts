@@ -288,14 +288,58 @@ export class CanvasDocument {
   change(item: CanvasItem, mergeKey: string | null = null) { this.apply([item], true, mergeKey) }
   changeMany(items: CanvasItem[]) { this.apply(items, true) }
 
-  create(type: 'text' | 'note', x: number, y: number, content?: CanvasItem['content']) {
+  private frameAt(x: number, y: number) {
+    return [...this.items.values()].filter((item) => item.type === 'frame' && !item.deleted_at && !item.content.collapsed &&
+      x >= item.x && x <= item.x + item.width && y >= item.y + 32 && y <= item.y + item.height)
+      .sort((a, b) => b.z_index - a.z_index)[0]
+  }
+
+  attachToFrame(item: CanvasItem) {
+    if (item.type === 'frame' || item.type === 'arrow') return item
+    const frame = this.frameAt(item.x + item.width / 2, item.y + item.height / 2)
+    return { ...item, content: { ...item.content, frameId: frame?.id } }
+  }
+
+  create(type: 'text' | 'note' | 'frame', x: number, y: number, content?: CanvasItem['content']) {
     const now = new Date().toISOString()
     const maxZ = Math.max(0, ...[...this.items.values()].map((item) => item.z_index))
     const item: CanvasItem = {
       id: crypto.randomUUID(), project_id: this.projectId, user_id: this.userId, type,
-      x, y, width: type === 'note' ? 240 : 320, height: type === 'note' ? 190 : 220,
-      z_index: maxZ + 1, content: content ?? (type === 'text' ? { html: '<p></p>' } : { text: '' }),
+      x, y, width: type === 'frame' ? 520 : type === 'note' ? 240 : 320, height: type === 'frame' ? 360 : type === 'note' ? 190 : 220,
+      z_index: type === 'frame' ? Math.min(0, ...[...this.items.values()].map((entry) => entry.z_index)) - 1 : maxZ + 1,
+      content: content ?? (type === 'text' ? { html: '<p></p>' } : type === 'note' ? { text: '' } : { title: 'New category', collapsed: false }),
       storage_path: null, created_at: now, updated_at: null, deleted_at: null,
+    }
+    this.change(type === 'frame' ? item : this.attachToFrame(item))
+    return item.id
+  }
+
+  createStroke(points: [number, number][], strokeWidth: number) {
+    if (!points.length) return null
+    const padding = Math.max(8, strokeWidth * 2)
+    const left = Math.min(...points.map(([x]) => x)) - padding
+    const top = Math.min(...points.map(([, y]) => y)) - padding
+    const right = Math.max(...points.map(([x]) => x)) + padding
+    const bottom = Math.max(...points.map(([, y]) => y)) + padding
+    const now = new Date().toISOString()
+    const item: CanvasItem = {
+      id: crypto.randomUUID(), project_id: this.projectId, user_id: this.userId, type: 'stroke',
+      x: left, y: top, width: Math.max(2 * padding, right - left), height: Math.max(2 * padding, bottom - top),
+      z_index: Math.max(0, ...[...this.items.values()].map((entry) => entry.z_index)) + 1,
+      content: { points: points.map(([x, y]) => [Math.round((x - left) * 10) / 10, Math.round((y - top) * 10) / 10]), strokeWidth },
+      storage_path: null, created_at: now, updated_at: null, deleted_at: null,
+    }
+    this.change(this.attachToFrame(item))
+    return item.id
+  }
+
+  createArrow(fromId: string, toId: string) {
+    if (fromId === toId || !this.items.get(fromId) || !this.items.get(toId)) return null
+    const now = new Date().toISOString()
+    const item: CanvasItem = {
+      id: crypto.randomUUID(), project_id: this.projectId, user_id: this.userId, type: 'arrow',
+      x: 0, y: 0, width: 1, height: 1, z_index: Math.max(0, ...[...this.items.values()].filter((entry) => entry.type === 'frame').map((entry) => entry.z_index)) + 1,
+      content: { fromId, toId }, storage_path: null, created_at: now, updated_at: null, deleted_at: null,
     }
     this.change(item)
     return item.id
@@ -316,8 +360,9 @@ export class CanvasDocument {
         content: { name, caption: '', mime: file.type || 'application/octet-stream', bytes: file.size },
         storage_path: null, created_at: now, updated_at: null, deleted_at: null,
       }
+      const attached = this.attachToFrame(item)
       const upload: UploadRecord = {
-        key: draftKey(this.userId, this.projectId, id), projectKey: projectKey(this.userId, this.projectId), item,
+        key: draftKey(this.userId, this.projectId, id), projectKey: projectKey(this.userId, this.projectId), item: attached,
         original: file, thumbnail: null,
         originalPath: `${this.userId}/${this.projectId}/${id}.${fileExtension(name, file.type)}`,
         thumbnailPath: null,
@@ -325,7 +370,7 @@ export class CanvasDocument {
       this.uploads.set(id, upload)
       this.uploadStates.set(id, { id, state: 'pending', error: null })
       await this.queueWrite(() => writeUpload(upload))
-      this.change(item)
+      this.change(attached)
       ids.push(id)
       this.enqueueUpload(id)
     }
@@ -436,17 +481,26 @@ export class CanvasDocument {
   duplicate(ids: string[]) {
     const maxZ = Math.max(0, ...[...this.items.values()].map((item) => item.z_index))
     const now = new Date().toISOString()
-    const copies = ids.map((id) => this.items.get(id)).filter((item): item is CanvasItem => Boolean(item && !item.deleted_at))
-      .map((item, index) => ({ ...item, id: crypto.randomUUID(), x: item.x + 24, y: item.y + 24, z_index: maxZ + index + 1, created_at: now, updated_at: null, content: { ...item.content } }))
+    const requested = new Set(ids)
+    const sources = [...this.items.values()].filter((item) => !item.deleted_at && (requested.has(item.id) || (item.content.frameId && requested.has(item.content.frameId))))
+    const remap = new Map(sources.map((item) => [item.id, crypto.randomUUID()]))
+    const copies = sources.map((item, index) => ({ ...item, id: remap.get(item.id)!, x: item.x + 24, y: item.y + 24,
+      z_index: item.type === 'frame' || item.type === 'arrow' ? item.z_index - 1 : maxZ + index + 1,
+      created_at: now, updated_at: null, content: { ...item.content,
+        frameId: item.content.frameId ? remap.get(item.content.frameId) ?? item.content.frameId : undefined,
+        fromId: item.content.fromId ? remap.get(item.content.fromId) ?? item.content.fromId : undefined,
+        toId: item.content.toId ? remap.get(item.content.toId) ?? item.content.toId : undefined,
+      } }))
     if (copies.some((item) => (item.type === 'image' || item.type === 'file') && !item.storage_path)) return []
     this.changeMany(copies)
-    return copies.map((item) => item.id)
+    return ids.flatMap((id) => { const copy = remap.get(id); return copy ? [copy] : [] })
   }
 
   remove(ids: string[]) {
     const now = new Date().toISOString()
-    this.changeMany(ids.map((id) => this.items.get(id)).filter((item): item is CanvasItem => Boolean(item && !item.deleted_at))
-      .map((item) => ({ ...item, deleted_at: now })))
+    const removed = new Set(ids)
+    this.changeMany([...this.items.values()].filter((item) => !item.deleted_at && (removed.has(item.id) || (item.content.frameId && removed.has(item.content.frameId))))
+      .map((item) => removed.has(item.id) ? { ...item, deleted_at: now } : { ...item, content: { ...item.content, frameId: undefined } }))
   }
 
   undo() {

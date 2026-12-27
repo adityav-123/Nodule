@@ -166,14 +166,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         .select('id, type, x, y, width, height, z_index, content, storage_path')
         .eq('project_id', id).is('deleted_at', null)
       if (itemsError) throw itemsError
-      let project: Project
-      if ((items ?? []).some((item) => item.storage_path)) {
-        project = await duplicateWithMedia(source, ownerId, items as CopyItem[])
-      } else {
-        const { data, error } = await supabase.rpc('duplicate_project', { source_project_id: id })
-        if (error) throw error
-        project = data as Project
-      }
+      const project = await duplicateProjectContent(source, ownerId, items as CopyItem[])
       if (get().ownerId === ownerId) {
         rememberSelection(ownerId, project.id)
         set((state) => ({ projects: [project, ...state.projects], selectedId: project.id, view: 'projects', query: '', loadRevision: state.loadRevision + 1 }))
@@ -203,6 +196,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 }))
 
 type CopyItem = {
+  id: string
   type: string
   x: number
   y: number
@@ -213,7 +207,7 @@ type CopyItem = {
   storage_path: string | null
 }
 
-async function duplicateWithMedia(source: Project, ownerId: string, items: CopyItem[]): Promise<Project> {
+async function duplicateProjectContent(source: Project, ownerId: string, items: CopyItem[]): Promise<Project> {
   const { data: created, error: createError } = await supabase.from('projects')
     .insert({ title: `${source.title.slice(0, 195)} copy` }).select(columns).single()
   if (createError) throw createError
@@ -222,9 +216,14 @@ async function duplicateWithMedia(source: Project, ownerId: string, items: CopyI
 
   try {
     const rows = []
+    const remap = new Map(items.map((item) => [item.id, crypto.randomUUID()]))
     for (const item of items) {
-      const itemId = crypto.randomUUID()
+      const itemId = remap.get(item.id)!
       const content = { ...item.content }
+      for (const key of ['frameId', 'fromId', 'toId'] as const) {
+        const oldId = content[key]
+        if (typeof oldId === 'string' && remap.has(oldId)) content[key] = remap.get(oldId)
+      }
       let path = item.storage_path
       if (path) {
         const extension = path.split('.').at(-1)?.replace(/[^a-z0-9]/gi, '') || 'bin'

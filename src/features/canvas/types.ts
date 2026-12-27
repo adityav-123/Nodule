@@ -2,7 +2,7 @@ export type CanvasItem = {
   id: string
   project_id: string
   user_id: string
-  type: 'text' | 'note' | 'image' | 'file'
+  type: 'text' | 'note' | 'image' | 'file' | 'frame' | 'stroke' | 'arrow'
   x: number
   y: number
   width: number
@@ -18,6 +18,13 @@ export type CanvasItem = {
     imageWidth?: number
     imageHeight?: number
     thumbPath?: string
+    title?: string
+    collapsed?: boolean
+    frameId?: string
+    points?: [number, number][]
+    strokeWidth?: number
+    fromId?: string
+    toId?: string
   }
   storage_path: string | null
   created_at: string
