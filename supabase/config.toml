@@ -1,0 +1,2 @@
+[functions.purge-canvas-items]
+verify_jwt = false

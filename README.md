@@ -85,3 +85,22 @@ To test the update:
 If **Cloud sync needs attention** appears after deploying these tools, check that the canvas tools migration ran in the same Supabase project used by Vercel, then click **Retry**. The app keeps unsaved item drafts and pending file sources in this browser's IndexedDB; do not clear site data while resolving a save error. The updated app shows the Supabase error text, and image cards distinguish an upload still running from a file already uploaded whose card has not saved.
 
 If an image's Storage request returns 200 but the project remains at **Saving**, deploy the latest canvas code and refresh the same browser tab. Earlier builds could save the item row without its `storage_path`; the latest code recovers the path from the local upload record and only finishes once the database confirms it. In Supabase Table Editor, the image's `items.storage_path` should then contain `{user_id}/{project_id}/{file_name}`.
+
+## Deleted canvas item retention
+
+Canvas items deleted with the selection toolbar or Delete key are soft-deleted first. Once the cleanup below is set up, their Postgres rows are permanently removed after **30 days**. Original files and thumbnails are removed from the private Storage bucket when no other item uses them. A failed Storage removal stays in a retry queue. **Projects moved to Trash remain there indefinitely** and are not included in this cleanup.
+
+Set up the scheduled cleanup in the same Supabase project that Nodule uses:
+
+1. Run [`supabase/migrations/202612270004_item_retention.sql`](supabase/migrations/202612270004_item_retention.sql) in the SQL Editor. This creates the retention query and a private Storage cleanup queue. It does not delete anything until the function is invoked.
+2. In the SQL Editor, run `select encode(gen_random_bytes(32), 'hex');` and copy the 64-character result. In **Edge Functions → Secrets**, add `NODULE_CLEANUP_TOKEN` with that value. Do not add this token or a service-role key to Vercel or any `VITE_` variable.
+3. Deploy [`supabase/functions/purge-canvas-items/index.ts`](supabase/functions/purge-canvas-items/index.ts) as the `purge-canvas-items` Edge Function. The Dashboard route needs no CLI:
+   - In the same Supabase project, open **Edge Functions → Deploy a new function → Via Editor**. Choose a blank function or replace the starter template.
+   - Name it exactly `purge-canvas-items`. Replace all starter code with the complete contents of `index.ts`, then click **Deploy function**.
+   - Open the deployed function's **Details** tab and turn off **Verify JWT with legacy secret**. The function still checks the private `NODULE_CLEANUP_TOKEN` header before doing any cleanup. The Dashboard does not use the local [`supabase/config.toml`](supabase/config.toml) setting.
+   - For a safe check, use the function's **Test** button with method `POST` and no cleanup-token header. A `401 Unauthorized` response from the function confirms the code is deployed and rejects callers without the token; it does not delete anything. A valid-token test runs the cleanup immediately, so use that only after checking for expired items.
+
+   If using the Supabase CLI instead, run `supabase functions deploy purge-canvas-items --project-ref YOUR_PROJECT_REF` from this repository. Its `config.toml` sets `verify_jwt = false` for this function.
+4. Open [`supabase/setup/schedule_item_retention.sql.example`](supabase/setup/schedule_item_retention.sql.example), replace its project URL and token placeholders, then run it in the SQL Editor. It stores the URL and limited-purpose token in Supabase Vault and schedules a daily invocation at **03:00 UTC**. Keep the filled-in copy out of Git. The job processes up to 1,000 expired rows and 100 file paths each day; any backlog continues on later runs.
+
+To test safely, create a disposable project with an image, wait for **Saved**, and delete only that image card. Record its item ID and Storage path, then in the SQL Editor set **that test row** to be 31 days old: `update public.items set deleted_at = now() - interval '31 days' where id = 'TEST_ITEM_UUID' and deleted_at is not null;`. Invoke the function once from **Edge Functions → purge-canvas-items → Test** using `POST` and the `x-nodule-cleanup-token` header, or wait for the daily job. The response should report one purged item and its file paths; the test row and its original/thumbnail should disappear. An active image and any copy sharing the same file path must remain usable. Check the function logs if `failedFiles` is nonzero.

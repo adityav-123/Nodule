@@ -1,0 +1,27 @@
+-- Run only after deploying purge-canvas-items and setting its
+-- NODULE_CLEANUP_TOKEN secret. Replace both placeholders below.
+-- Use the same 64-character random token in the Edge Function and Vault.
+
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+
+select vault.create_secret('https://lmraczbchmzdmggryysy.supabase.co', 'nodule_cleanup_url');
+select vault.create_secret('0991aca7b17c36643e975c88e525cb9fc88c934da9d13579d14e00c211cfbe34', 'nodule_cleanup_token');
+
+select cron.schedule(
+  'nodule-purge-canvas-items-daily',
+  '0 3 * * *',
+  $$
+    select net.http_post(
+      url := (select decrypted_secret from vault.decrypted_secrets where name = 'nodule_cleanup_url')
+        || '/functions/v1/purge-canvas-items',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-nodule-cleanup-token',
+        (select decrypted_secret from vault.decrypted_secrets where name = 'nodule_cleanup_token')
+      ),
+      body := '{}'::jsonb,
+      timeout_milliseconds := 120000
+    );
+  $$
+);
