@@ -8,12 +8,21 @@ import { isConfigured, supabase } from './lib/supabase'
 
 type AuthMode = 'signin' | 'signup' | 'magic' | 'forgot'
 
-function authErrorMessage(cause: unknown) {
+function authErrorMessage(cause: unknown, mode: AuthMode) {
   if (!(cause instanceof Error)) return 'Something went wrong. Please try again.'
 
   const code = 'code' in cause ? cause.code : undefined
   if (code === 'over_email_send_rate_limit' || /email rate limit exceeded/i.test(cause.message)) {
-    return 'Email sending is temporarily limited. Sign in with your password or try the email link later.'
+    return mode === 'signin'
+      ? 'Too many sign-in attempts. Please wait and try again.'
+      : mode === 'signup'
+        ? 'Confirmation emails are temporarily unavailable. Please try creating your account later.'
+        : mode === 'forgot'
+          ? 'Reset emails are temporarily unavailable. Please try again later.'
+          : 'Sign-in emails are temporarily unavailable. Use your password or try again later.'
+  }
+  if (code === 'email_address_not_authorized') {
+    return 'Email delivery is not available for this address yet. Please contact the site owner.'
   }
   if (code === 'over_request_rate_limit') {
     return 'Too many attempts. Please wait a few minutes before trying again.'
@@ -115,7 +124,10 @@ function AuthScreen() {
       } else if (mode === 'magic') {
         const { error: authError } = await supabase.auth.signInWithOtp({
           email,
-          options: { emailRedirectTo: `${window.location.origin}/app` },
+          options: {
+            emailRedirectTo: `${window.location.origin}/app`,
+            shouldCreateUser: false,
+          },
         })
         if (authError) throw authError
         setMessage('Check your email for a sign-in link.')
@@ -127,7 +139,7 @@ function AuthScreen() {
         setMessage('If an account exists for that email, you’ll receive a reset link.')
       }
     } catch (cause) {
-      setError(authErrorMessage(cause))
+      setError(authErrorMessage(cause, mode))
     } finally {
       setBusy(false)
     }
@@ -165,6 +177,7 @@ function AuthScreen() {
 
           <div className="auth-options">
             {mode !== 'signin' && <button type="button" onClick={() => switchMode('signin')}>Back to sign in</button>}
+            {mode === 'magic' && <button type="button" onClick={() => switchMode('signup')}>New here? Create an account</button>}
             {mode === 'signin' && <>
               <button type="button" onClick={() => switchMode('magic')}>Email me a sign-in link</button>
               <button type="button" onClick={() => switchMode('forgot')}>Forgot password?</button>

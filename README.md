@@ -1,6 +1,6 @@
 # Nodule
 
-A quiet place for project ideas. This repository is currently at **phase 4**: authentication, project management, and a freeform canvas for text, thought notes, images, and files with local draft recovery.
+A quiet place for project ideas. Nodule includes authentication, project management, and a freeform canvas for text, thought notes, categories, drawings, images, and files with local draft recovery. Deleted canvas items can be purged after 30 days when the scheduled cleanup is configured.
 
 ## Local setup
 
@@ -13,9 +13,19 @@ A quiet place for project ideas. This repository is currently at **phase 4**: au
 
 If you deploy with a static host, configure it to serve `index.html` for `/app`, `/auth`, and `/reset-password` so email links and refreshes work.
 
-### Email limits during development
+### Public sign-up and auth email delivery
 
-Supabase's built-in email sender currently allows **2 auth emails per hour across the whole project**. Signup confirmation, magic links, and password reset all use that allowance. Requests to the same address also have a **60-second minimum interval**. If a magic-link request says `email rate limit exceeded`, sign in with your password for now and retry later. To send more auth emails, configure [custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp) in Supabase Authentication settings, then adjust the email limit under **Authentication → Rate Limits**. See [Supabase's current limits](https://supabase.com/docs/guides/auth/rate-limits).
+Supabase's built-in sender is for testing: it currently allows **2 auth emails per hour across the entire project** and sends only to addresses belonging to members of the Supabase organization. Sign-up confirmation, magic links, and password resets share that project-wide allowance. There is also a **60-second minimum interval per address** for relevant email requests. A Vercel redeploy or a frontend change cannot raise these limits. Existing users can still sign in with their passwords when email sending is limited. New users need a working confirmation email while **Confirm Email** is enabled. See [Supabase's current limits](https://supabase.com/docs/guides/auth/rate-limits) and [SMTP restrictions](https://supabase.com/docs/guides/auth/auth-smtp).
+
+To let people outside your Supabase team create accounts on the deployed app:
+
+1. Choose an email provider that offers SMTP, verify a sending domain/address with it, and copy its **SMTP host, port, username, and password**. Follow the provider's instructions for SPF, DKIM, and DMARC DNS records. These credentials come from the email provider, not from Vercel or the Supabase API keys.
+2. In the **same Supabase project used by Vercel**, open **Authentication → SMTP Settings** (the dashboard may show this under **Authentication → Emails**). Enable custom SMTP, enter the provider settings, set the sender address and name to your verified sender, and save. Keep the SMTP password in Supabase's dashboard; do not add it to `.env`, Vercel, or any `VITE_` variable. Supabase sends the auth emails directly.
+3. In **Authentication → Sign In / Providers**, keep **Email** enabled, **Allow new users to sign up** enabled, and **Confirm Email** enabled. In **Authentication → URL Configuration**, set the **Site URL** to your production URL (for example, `https://nodule-ashen.vercel.app`) and allow `https://nodule-ashen.vercel.app/**` plus `http://localhost:5173/**` in **Redirect URLs**. Use your actual Vercel domain if different.
+4. Check **Authentication → Rate Limits → Emails sent** after saving SMTP. The Dashboard currently starts custom SMTP projects at **30 emails/hour**; set a higher value there only if your provider's sending allowance supports it. The per-address minimum interval is a separate setting. Do not set either limit beyond your provider's plan. See [Supabase's rate-limit instructions](https://supabase.com/docs/guides/auth/rate-limits/change).
+5. Deploy the updated frontend to Vercel. Create two fresh accounts using email addresses outside your Supabase organization. Each should receive a confirmation email, confirm, sign in, and see only its own projects. Test a magic link and a password reset for one confirmed account. Then run `npm run test:rls` with the two accounts as described below.
+
+If sign-up still fails, inspect **Authentication → Logs** in Supabase and the SMTP provider's delivery/activity log. An `over_email_send_rate_limit` error points to Supabase's email limit; `email_address_not_authorized` means the built-in sender is still in use; an SMTP authentication or sender-domain error must be fixed in the provider settings. Magic-link sign-in is limited to existing accounts; new users should use **Create an account**.
 
 ## Phase 1 test
 
