@@ -1,6 +1,6 @@
 # Nodule
 
-A quiet place for project ideas. This repository is currently at **phase 1**: Supabase setup, authentication, and access control. The workspace is a placeholder until phase 2.
+A quiet place for project ideas. This repository is currently at **phase 2**: Supabase authentication and access control, plus project management. The canvas arrives in phase 3.
 
 ## Local setup
 
@@ -34,3 +34,12 @@ npm run test:rls
 The isolation test creates a project, item, and file as account A. It verifies that account B cannot read or change the project or item, create a signed URL, download the file, or upload into A's folder. It removes the file and soft deletes the test project when done. The test project remains in account A's Trash for later inspection.
 
 No service role key is needed for the test; it uses the same publishable key and user sessions as the app.
+
+## Phase 2 test
+
+No new Supabase setup is needed if the phase 1 migration is already applied. Sign in and:
+
+1. Make two projects. Rename one from its title or the `···` menu. Refresh the page; both titles should persist and the last selected project should reopen.
+2. Pin and unpin a project. Check that pinned projects appear above recent projects and each group is sorted by last edit. Search for a title, then collapse and reopen the sidebar.
+3. Duplicate a project. Move the original to Trash and restore it. Confirm that both the copy and restored original remain. At this phase, projects have no canvas items yet, so duplication copies the project shell. Item duplication will be added with the canvas and uploads.
+4. Sign in to a second account. It should have its own project list and must not show the first account's projects. The `npm run test:rls` script provides the API-level isolation check when two test accounts are available.

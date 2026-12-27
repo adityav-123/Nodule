@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { Session } from '@supabase/supabase-js'
+import Brand from './components/Brand'
+import Workspace from './features/projects/Workspace'
 import { navigate } from './lib/navigation'
 import { isConfigured, supabase } from './lib/supabase'
 
@@ -57,10 +59,6 @@ function useAuth() {
   }, [])
 
   return { session, loading }
-}
-
-function Brand() {
-  return <div className="brand" aria-label="Nodule"><span className="brand-mark" />nodule<span className="brand-period">.</span></div>
 }
 
 function SetupScreen() {
@@ -215,38 +213,6 @@ function ResetPasswordScreen({ session }: { session: Session | null }) {
   )
 }
 
-function WorkspacePlaceholder({ session }: { session: Session }) {
-  const [signingOut, setSigningOut] = useState(false)
-  const [error, setError] = useState('')
-
-  const signOut = async () => {
-    setSigningOut(true)
-    setError('')
-    const { error: signOutError } = await supabase.auth.signOut()
-    setSigningOut(false)
-    if (signOutError) setError(signOutError.message)
-  }
-
-  return (
-    <main className="workspace-shell">
-      <header className="workspace-header">
-        <Brand />
-        <div className="account-area">
-          <span className="account-email">{session.user.email}</span>
-          <button className="subtle-button" type="button" onClick={signOut} disabled={signingOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
-        </div>
-      </header>
-      {error && <p className="signout-error" role="alert">{error}</p>}
-      <div className="phase-placeholder">
-        <div className="empty-icon" aria-hidden="true"><span /></div>
-        <p className="eyebrow">Phase 1 complete</p>
-        <h1>Your space is ready.</h1>
-        <p className="muted">Projects and the canvas arrive in the next phases.</p>
-      </div>
-    </main>
-  )
-}
-
 export default function App() {
   const path = usePathname()
   const { session, loading } = useAuth()
@@ -261,5 +227,5 @@ export default function App() {
   if (loading) return <main className="screen loading-screen"><Brand /><p className="muted">Opening your space…</p></main>
   if (path === '/reset-password') return <ResetPasswordScreen session={session} />
   if (!session) return <AuthScreen />
-  return <WorkspacePlaceholder session={session} />
+  return <Workspace session={session} />
 }
