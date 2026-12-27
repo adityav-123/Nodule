@@ -52,4 +52,4 @@ export type UploadRecord = {
   thumbnailPath: string | null
 }
 
-export type UploadState = { id: string; state: 'pending' | 'uploading' | 'failed'; error: string | null }
+export type UploadState = { id: string; state: 'pending' | 'uploading' | 'syncing' | 'failed'; error: string | null }

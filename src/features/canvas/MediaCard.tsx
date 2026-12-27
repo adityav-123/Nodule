@@ -67,7 +67,7 @@ export default function MediaCard({ item, documentModel, upload, onFocus }: {
   }
 
   const failed = upload?.state === 'failed'
-  const progress = upload?.state === 'uploading' ? 'Uploading…' : upload?.state === 'pending' ? 'Waiting to upload…' : null
+  const progress = upload?.state === 'uploading' ? 'Uploading…' : upload?.state === 'syncing' ? 'Uploaded; saving card…' : upload?.state === 'pending' ? 'Waiting to upload…' : null
   return <div className={`media-card ${item.type === 'image' ? 'image-card' : 'file-card'}`}>
     {item.type === 'image' ? <div className="image-preview">
       {imageUrl ? <img src={imageUrl} alt={item.content.caption || item.content.name || 'Project image'} loading="lazy" onError={() => setMediaError('Image preview could not load.')} />

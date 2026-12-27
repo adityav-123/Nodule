@@ -81,3 +81,7 @@ To test the update:
 3. Select **Pen**, choose a width, draw a line, then use **Eraser** on it. Undo and redo both actions. Refresh after drawing to confirm it saved.
 4. Shift-click two cards and choose **Connect**. Move either card; the arrow should follow. Select and delete the arrow. Duplicate a project containing categories, strokes, and arrows; the copy should keep the right connections and category contents.
 5. Verify two-account isolation with `npm run test:rls` using the test account credentials described above. The new types use the same RLS-protected `items` table, and the existing test also checks private file access.
+
+If **Cloud sync needs attention** appears after deploying these tools, check that the canvas tools migration ran in the same Supabase project used by Vercel, then click **Retry**. The app keeps unsaved item drafts and pending file sources in this browser's IndexedDB; do not clear site data while resolving a save error. The updated app shows the Supabase error text, and image cards distinguish an upload still running from a file already uploaded whose card has not saved.
+
+If an image's Storage request returns 200 but the project remains at **Saving**, deploy the latest canvas code and refresh the same browser tab. Earlier builds could save the item row without its `storage_path`; the latest code recovers the path from the local upload record and only finishes once the database confirms it. In Supabase Table Editor, the image's `items.storage_path` should then contain `{user_id}/{project_id}/{file_name}`.

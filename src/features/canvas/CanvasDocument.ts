@@ -20,6 +20,23 @@ export type CanvasSnapshot = {
 const itemColumns = 'id, project_id, user_id, type, x, y, width, height, z_index, content, storage_path, created_at, updated_at, deleted_at'
 const retainedDocuments = new Map<string, CanvasDocument>()
 
+function describeError(cause: unknown, fallback: string) {
+  if (cause && typeof cause === 'object') {
+    const error = cause as { message?: unknown; details?: unknown; hint?: unknown; code?: unknown; status?: unknown }
+    const message = typeof error.message === 'string' ? error.message : ''
+    if (error.code === '23514' && message.includes('items_type_check')) {
+      return 'The canvas tools migration is missing. Run 202612270003_canvas_tools.sql in Supabase, then retry.'
+    }
+    if (cause instanceof Error && !error.details && !error.hint && !error.code) return cause.message
+    const details = typeof error.details === 'string' && error.details !== message ? error.details : ''
+    const hint = typeof error.hint === 'string' ? error.hint : ''
+    const code = typeof error.code === 'string' ? `(${error.code})` : typeof error.status === 'number' ? `(HTTP ${error.status})` : ''
+    const parts = [message, details, hint, code].filter(Boolean)
+    if (parts.length) return parts.join(' ')
+  }
+  return fallback
+}
+
 export function canvasDocument(userId: string, projectId: string) {
   const key = `${userId}:${projectId}`
   const existing = retainedDocuments.get(key)
@@ -38,7 +55,8 @@ export class CanvasDocument {
   private uploadStates = new Map<string, UploadState>()
   private missingSourceIds = new Set<string>()
   private localUrls = new Map<string, string>()
-  private uploadQueue: Promise<void> = Promise.resolve()
+  private queuedUploadIds: string[] = []
+  private activeUploadIds = new Set<string>()
   private listeners = new Set<() => void>()
   private undoStack: HistoryEntry[] = []
   private redoStack: HistoryEntry[] = []
@@ -392,6 +410,7 @@ export class CanvasDocument {
 
   retryUpload(id: string) {
     if (!this.uploads.has(id)) return
+    if (this.error) this.error = null
     this.uploadStates.set(id, { id, state: 'pending', error: null })
     this.publish()
     this.enqueueUpload(id)
@@ -402,10 +421,23 @@ export class CanvasDocument {
   }
 
   private enqueueUpload(id: string) {
-    this.uploadQueue = this.uploadQueue.then(() => this.processUpload(id)).catch((cause) => {
-      this.uploadStates.set(id, { id, state: 'failed', error: cause instanceof Error ? cause.message : 'Upload failed.' })
-      this.publish()
-    })
+    if (this.activeUploadIds.has(id) || this.queuedUploadIds.includes(id)) return
+    this.queuedUploadIds.push(id)
+    this.drainUploads()
+  }
+
+  private drainUploads() {
+    while (this.activeUploadIds.size < 2 && this.queuedUploadIds.length) {
+      const id = this.queuedUploadIds.shift()!
+      this.activeUploadIds.add(id)
+      void this.processUpload(id).catch((cause) => {
+        this.uploadStates.set(id, { id, state: 'failed', error: describeError(cause, 'Upload failed.') })
+        this.publish()
+      }).finally(() => {
+        this.activeUploadIds.delete(id)
+        this.drainUploads()
+      })
+    }
   }
 
   private async processUpload(id: string) {
@@ -413,8 +445,26 @@ export class CanvasDocument {
     if (!upload || !navigator.onLine) return
     const current = this.items.get(id)
     if (current?.storage_path) {
-      if (!this.drafts.has(id) && this.serverVersions.has(id)) await this.clearUpload(id)
-      else void this.flush()
+      this.uploadStates.set(id, { id, state: 'syncing', error: null })
+      this.publish()
+      // Older builds could save the row without storage_path. Keep the local
+      // upload source until the path is confirmed by a successful row save.
+      if (!this.drafts.has(id)) this.markDirty(current)
+      void this.flush()
+      return
+    }
+
+    if (upload.item.storage_path && current) {
+      // The file reached Storage in an older build, but its item row did not
+      // retain the path. Recover from the durable local upload record.
+      this.uploadStates.set(id, { id, state: 'syncing', error: null })
+      this.apply([{ ...current, storage_path: upload.item.storage_path, content: {
+        ...current.content,
+        mime: upload.item.content.mime, bytes: upload.item.content.bytes,
+        imageWidth: upload.item.content.imageWidth, imageHeight: upload.item.content.imageHeight,
+        thumbPath: upload.item.content.thumbPath,
+      } }], false)
+      void this.flush()
       return
     }
 
@@ -458,10 +508,11 @@ export class CanvasDocument {
       prepared = { ...prepared, item: readyItem }
       this.uploads.set(id, prepared)
       await this.queueWrite(() => writeUpload(prepared))
+      this.uploadStates.set(id, { id, state: 'syncing', error: null })
       this.apply([readyItem], false)
       void this.flush()
     } catch (cause) {
-      this.uploadStates.set(id, { id, state: 'failed', error: cause instanceof Error ? cause.message : 'Upload failed.' })
+      this.uploadStates.set(id, { id, state: 'failed', error: describeError(cause, 'Upload failed.') })
       this.publish()
     }
   }
@@ -535,7 +586,8 @@ export class CanvasDocument {
       if ((draft.item.type === 'image' || draft.item.type === 'file') && !draft.item.storage_path && !draft.item.deleted_at) continue
       try {
         const item = draft.item
-        const values = { x: item.x, y: item.y, width: item.width, height: item.height, z_index: item.z_index, content: item.content, deleted_at: item.deleted_at }
+        const values = { x: item.x, y: item.y, width: item.width, height: item.height, z_index: item.z_index,
+          content: item.content, storage_path: item.storage_path, deleted_at: item.deleted_at }
         const result = draft.baseUpdatedAt
           ? await supabase.from('items').update(values).eq('id', id).eq('project_id', this.projectId).eq('user_id', this.userId).eq('updated_at', draft.baseUpdatedAt).select(itemColumns).maybeSingle()
           : await supabase.from('items').insert({ id, project_id: this.projectId, user_id: this.userId, type: item.type, ...values }).select(itemColumns).single()
@@ -548,6 +600,9 @@ export class CanvasDocument {
           continue
         }
         const saved = result.data as CanvasItem
+        if (item.storage_path && saved.storage_path !== item.storage_path) {
+          throw new Error('The file path was not saved with its card. The local file is still backed up; retry syncing.')
+        }
         if (saved.updated_at) this.serverVersions.set(id, saved.updated_at)
         const current = this.drafts.get(id)
         if (!current) continue
@@ -568,7 +623,10 @@ export class CanvasDocument {
           await this.queueWrite(() => writeDraft(rebased))
         }
       } catch (cause) {
-        this.error = cause instanceof Error ? cause.message : 'Cloud save failed.'
+        this.error = describeError(cause, 'Cloud save failed. Check the failed items request in your browser Network panel.')
+        if (this.uploads.has(id) && draft.item.storage_path) {
+          this.uploadStates.set(id, { id, state: 'failed', error: `File uploaded, but its card could not save: ${this.error}` })
+        }
         break
       }
     }
