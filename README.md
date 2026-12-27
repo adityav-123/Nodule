@@ -1,11 +1,11 @@
 # Nodule
 
-A quiet place for project ideas. This repository is currently at **phase 2**: Supabase authentication and access control, plus project management. The canvas arrives in phase 3.
+A quiet place for project ideas. This repository is currently at **phase 3**: authentication, project management, and a freeform canvas for text and thought notes with local draft recovery.
 
 ## Local setup
 
 1. Create a Supabase project.
-2. In its **SQL Editor**, run [`supabase/migrations/202612270001_initial_schema.sql`](supabase/migrations/202612270001_initial_schema.sql). It creates `projects`, `items`, indexes, RLS policies, and the private `project-files` bucket. Use a fresh project or review existing policies first.
+2. In its **SQL Editor**, run [`supabase/migrations/202612270001_initial_schema.sql`](supabase/migrations/202612270001_initial_schema.sql), then [`supabase/migrations/202612270002_canvas.sql`](supabase/migrations/202612270002_canvas.sql). The first migration creates the tables, RLS policies, and private file bucket. The second keeps project recency in sync with item edits and copies text/notes when duplicating a project. If you already applied phase 1, run **only the second migration** now.
 3. In **Authentication → Providers → Email**, enable email authentication. Keep email confirmation on for real use. Ensure both password sign-in and email OTP/magic link are available.
 4. In **Authentication → URL Configuration**, set the Site URL to `http://localhost:5173` and add `http://localhost:5173/**` to Redirect URLs. Add your deployed URL and its `/**` pattern later.
 5. Copy `.env.example` to `.env`. From the Supabase **Connect** dialog, set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`. Use only the publishable/anon key in the browser. Never put a service role or secret key in `.env` or frontend code.
@@ -31,7 +31,7 @@ $env:NODULE_TEST_B_PASSWORD = 'second-account-password'
 npm run test:rls
 ```
 
-The isolation test creates a project, item, and file as account A. It verifies that account B cannot read or change the project or item, create a signed URL, download the file, or upload into A's folder. It removes the file and soft deletes the test project when done. The test project remains in account A's Trash for later inspection.
+After both migrations are applied, the isolation test creates a project, item, and file as account A. It verifies that account B cannot read, change, or duplicate A's project or item, create a signed URL, download the file, or upload into A's folder. It also verifies that A can duplicate its own text item. It removes the file and soft deletes the test projects when done. They remain in account A's Trash for later inspection.
 
 No service role key is needed for the test; it uses the same publishable key and user sessions as the app.
 
@@ -41,5 +41,19 @@ No new Supabase setup is needed if the phase 1 migration is already applied. Sig
 
 1. Make two projects. Rename one from its title or the `···` menu. Refresh the page; both titles should persist and the last selected project should reopen.
 2. Pin and unpin a project. Check that pinned projects appear above recent projects and each group is sorted by last edit. Search for a title, then collapse and reopen the sidebar.
-3. Duplicate a project. Move the original to Trash and restore it. Confirm that both the copy and restored original remain. At this phase, projects have no canvas items yet, so duplication copies the project shell. Item duplication will be added with the canvas and uploads.
+3. Duplicate a project. Move the original to Trash and restore it. Confirm that both the copy and restored original remain. Once the phase 3 migration is applied, duplication also copies saved text boxes and thought notes.
 4. Sign in to a second account. It should have its own project list and must not show the first account's projects. The `npm run test:rls` script provides the API-level isolation check when two test accounts are available.
+
+Projects in Trash stay there indefinitely. Trash is a soft delete; there is no automatic purge or permanent-delete action yet.
+
+## Phase 3 test
+
+Apply [`supabase/migrations/202612270002_canvas.sql`](supabase/migrations/202612270002_canvas.sql) in the Supabase SQL Editor, then restart or refresh Nodule.
+
+1. Open a project. Double-click empty space to make a text box, or use **+ Text** and **+ Thought**. Paste plain text while the canvas is focused. Type into a thought note and format a text box with bold, italic, headings, lists, and both highlight styles.
+2. Drag items by their top edge; resize at the lower-right corner. Shift-click to select multiple items, then move or duplicate them together. Use the selection bar for layer order and deletion. Try Undo and Redo.
+3. Use space-drag or a trackpad to pan, Ctrl/⌘-scroll or pinch to zoom, and **Fit all**. Move items far apart, then fit them back into view.
+4. Edit a note and refresh immediately. The local IndexedDB draft should reappear, then sync to Supabase. Wait for **Saved**, refresh again, and confirm the edit remains. In Supabase Table Editor, check that `items` contains only your changed item rows and that the project moves to the top of Recent after an item edit.
+5. Open the same item in two tabs. Edit and save it in the first tab; then edit the stale copy in the second. The second tab should show a conflict and keep its local draft until you choose **Keep mine** or **Use latest**.
+
+Local drafts are stored per user and project in IndexedDB. If cloud sync fails, Nodule keeps the draft and shows a retry message. Full offline project browsing and media uploads arrive in later phases.

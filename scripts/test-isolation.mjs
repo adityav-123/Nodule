@@ -35,12 +35,21 @@ async function main() {
   assert.equal(project.user_id, aId)
 
   const path = `${aId}/${project.id}/isolation-${crypto.randomUUID()}.txt`
+  let copyId = null
   try {
     const { data: item, error: itemError } = await a.from('items')
       .insert({ project_id: project.id, type: 'text', content: { text: 'Private test item' } })
       .select('id, user_id').single()
     if (itemError) throw itemError
     assert.equal(item.user_id, aId)
+
+    const ownDuplicate = await a.rpc('duplicate_project', { source_project_id: project.id })
+    if (ownDuplicate.error) throw ownDuplicate.error
+    copyId = (Array.isArray(ownDuplicate.data) ? ownDuplicate.data[0] : ownDuplicate.data)?.id
+    assert.ok(copyId, 'Duplicate did not return a project ID')
+    const copiedItems = await a.from('items').select('id').eq('project_id', copyId)
+    assert.ifError(copiedItems.error)
+    assert.equal(copiedItems.data?.length, 1, 'Duplicate should copy the text item')
 
     const { error: uploadError } = await a.storage.from('project-files')
       .upload(path, new Blob(['Private test file'], { type: 'text/plain' }))
@@ -68,6 +77,9 @@ async function main() {
       .insert({ project_id: project.id, type: 'text', content: { text: 'Intrusion' } })
     assert.ok(otherInsert.error, 'Account B inserted an item into account A project')
 
+    const otherDuplicate = await b.rpc('duplicate_project', { source_project_id: project.id })
+    assert.ok(otherDuplicate.error || !otherDuplicate.data, 'Account B duplicated account A project')
+
     const otherSignedUrl = await b.storage.from('project-files').createSignedUrl(path, 60)
     assert.ok(otherSignedUrl.error || !otherSignedUrl.data?.signedUrl, 'Account B signed account A file URL')
 
@@ -78,10 +90,11 @@ async function main() {
       .upload(`${aId}/${project.id}/intrusion-${crypto.randomUUID()}.txt`, new Blob(['no']))
     assert.ok(otherUpload.error, 'Account B uploaded into account A project folder')
 
-    console.log('PASS: Account B cannot read or change account A projects, items, or files.')
+    console.log('PASS: Account B cannot read, change, or duplicate account A projects, items, or files.')
   } finally {
     await a.storage.from('project-files').remove([path])
     await a.from('projects').update({ deleted_at: new Date().toISOString() }).eq('id', project.id)
+    if (copyId) await a.from('projects').update({ deleted_at: new Date().toISOString() }).eq('id', copyId)
     console.log('Test project moved to account A Trash:', project.id)
   }
 }

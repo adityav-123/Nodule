@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import Brand from '../../components/Brand'
+import Canvas from '../canvas/Canvas'
+import type { CanvasStatus } from '../canvas/types'
 import { supabase } from '../../lib/supabase'
 import { useProjectStore, type Project } from './store'
 
@@ -26,7 +28,7 @@ function ProjectRow({ project, selected, busy, menuOpen, onSelect, onMenu }: {
 
 export default function Workspace({ session }: { session: Session }) {
   const { projects, selectedId, view, query, collapsed, loading, loadError, busyId,
-    startUser, reset, load, setView, setQuery, toggleCollapsed, select, createProject,
+    startUser, reset, load, refreshProject, setView, setQuery, toggleCollapsed, select, createProject,
     renameProject, togglePin, duplicateProject, trashProject, restoreProject } = useProjectStore()
   const [menuId, setMenuId] = useState<string | null>(null)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
@@ -36,6 +38,7 @@ export default function Workspace({ session }: { session: Session }) {
   const [actionError, setActionError] = useState('')
   const [online, setOnline] = useState(navigator.onLine)
   const [signingOut, setSigningOut] = useState(false)
+  const [canvasStatus, setCanvasStatus] = useState<CanvasStatus>('loading')
 
   useEffect(() => {
     startUser(session.user.id)
@@ -73,6 +76,8 @@ export default function Workspace({ session }: { session: Session }) {
   const trashed = useMemo(() => [...projects.filter((project) => project.deleted_at)]
     .sort((a, b) => Date.parse(b.deleted_at!) - Date.parse(a.deleted_at!)), [projects])
   const selected = active.find((project) => project.id === selectedId) ?? null
+  const selectedProjectId = selected?.id ?? null
+  const onCanvasSaved = useCallback(() => { if (selectedProjectId) void refreshProject(selectedProjectId) }, [refreshProject, selectedProjectId])
   const menuProject = active.find((project) => project.id === menuId) ?? null
   const match = (project: Project) => project.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
   const visible = active.filter(match)
@@ -172,7 +177,7 @@ export default function Workspace({ session }: { session: Session }) {
           {view === 'projects' && selected ? <button type="button" className="canvas-title-button" onClick={() => openRename(selected)} title="Rename project">{selected.title}<span aria-hidden="true">✎</span></button>
             : <h1 className="canvas-title">{view === 'trash' ? 'Trash' : 'Your projects'}</h1>}
         </div>
-        {view === 'projects' && selected && <span className="save-status"><span className="status-dot" />{!online ? 'Offline' : loadError ? 'Unavailable' : busyId === selected.id ? 'Saving…' : 'Saved'}</span>}
+        {view === 'projects' && selected && <span className="save-status"><span className="status-dot" />{!online ? 'Offline' : loadError ? 'Unavailable' : busyId === selected.id || canvasStatus === 'saving' ? 'Saving…' : canvasStatus === 'conflict' ? 'Conflict' : canvasStatus === 'error' ? 'Needs attention' : canvasStatus === 'loading' ? 'Loading…' : 'Saved'}</span>}
       </header>
       {actionError && <div className="workspace-alert" role="alert"><span>{actionError}</span><button type="button" onClick={() => setActionError('')} aria-label="Dismiss error">×</button></div>}
 
@@ -187,17 +192,21 @@ export default function Workspace({ session }: { session: Session }) {
           <div><strong>{project.title}</strong><span>Deleted {new Date(project.deleted_at!).toLocaleDateString()}</span></div>
           <button className="subtle-button" type="button" disabled={busyId !== null} onClick={() => void run(() => restoreProject(project.id))}>Restore</button>
         </div>)}
-      </section> : <div className="canvas-placeholder">
-        {loading ? <p className="muted">Opening your projects…</p> : loadError ? <div><h2>Projects could not load</h2><p className="muted">{loadError}</p><button className="subtle-button" type="button" onClick={() => void load()}>Try again</button></div>
-          : selected ? <div className="canvas-empty"><div className="empty-icon" aria-hidden="true"><span /></div><p className="eyebrow">A space for your ideas</p><h2>{selected.title}</h2><p className="muted">Your canvas is coming in the next phase.</p></div>
-            : <div className="canvas-empty"><div className="empty-icon" aria-hidden="true"><span /></div><p className="eyebrow">Welcome to Nodule</p><h2>Start with a project.</h2><p className="muted">Make a space for an idea, then collect everything around it.</p><button className="primary-button" type="button" onClick={() => void run(createProject)} disabled={busyId !== null}>New project</button></div>}
-      </div>}
+      </section> : loading ? <div className="canvas-placeholder"><p className="muted">Opening your projects…</p></div>
+        : loadError ? <div className="canvas-placeholder"><div><h2>Projects could not load</h2><p className="muted">{loadError}</p><button className="subtle-button" type="button" onClick={() => void load()}>Try again</button></div></div>
+          : selected ? <Canvas key={selected.id} userId={session.user.id} projectId={selected.id} onStatusChange={setCanvasStatus} onSaved={onCanvasSaved} />
+            : <div className="canvas-placeholder"><div className="canvas-empty"><div className="empty-icon" aria-hidden="true"><span /></div><p className="eyebrow">Welcome to Nodule</p><h2>Start with a project.</h2><p className="muted">Make a space for an idea, then collect everything around it.</p><button className="primary-button" type="button" onClick={() => void run(createProject)} disabled={busyId !== null}>New project</button></div></div>}
     </main>
 
     {menuProject && <div className="project-menu" data-menu-root style={menuPosition}>
       <button type="button" onClick={() => openRename(menuProject)}>Rename</button>
       <button type="button" onClick={() => void run(() => togglePin(menuProject.id))}>{menuProject.pinned ? 'Unpin' : 'Pin'}</button>
-      <button type="button" onClick={() => void run(() => duplicateProject(menuProject.id))}>Duplicate</button>
+      <button type="button" onClick={() => {
+        if (menuProject.id === selectedId && canvasStatus !== 'saved') {
+          setMenuId(null)
+          setActionError('Wait for the canvas to say Saved before duplicating this project.')
+        } else void run(() => duplicateProject(menuProject.id))
+      }}>Duplicate</button>
       <span className="menu-divider" />
       <button type="button" onClick={() => void run(() => trashProject(menuProject.id))}>Move to Trash</button>
     </div>}

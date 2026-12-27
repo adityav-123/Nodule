@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { projectKey, readDrafts } from '../canvas/draftDb'
 import { supabase } from '../../lib/supabase'
 
 export type Project = {
@@ -41,6 +42,7 @@ type ProjectState = {
   startUser: (userId: string) => void
   reset: () => void
   load: () => Promise<void>
+  refreshProject: (id: string) => Promise<void>
   setView: (view: ProjectView) => void
   setQuery: (query: string) => void
   toggleCollapsed: () => void
@@ -102,6 +104,14 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     }
   },
 
+  async refreshProject(id) {
+    const ownerId = get().ownerId
+    if (!ownerId) return
+    const { data, error } = await supabase.from('projects').select(columns).eq('id', id).eq('user_id', ownerId).maybeSingle()
+    if (error || !data || get().ownerId !== ownerId) return
+    set((state) => ({ projects: state.projects.map((project) => project.id === id ? data as Project : project) }))
+  },
+
   setView(view) { set({ view, query: '' }) },
   setQuery(query) { set({ query }) },
   toggleCollapsed() { set((state) => ({ collapsed: !state.collapsed })) },
@@ -149,9 +159,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     if (!ownerId || !source) throw new Error('Project no longer exists.')
     set({ busyId: id })
     try {
-      const title = `${source.title.slice(0, 195)} copy`
-      const { data, error } = await supabase.from('projects')
-        .insert({ title }).select(columns).single()
+      const localDrafts = await readDrafts(projectKey(ownerId, id))
+      if (localDrafts.length) throw new Error('This project still has local changes. Open it and wait for Saved before duplicating.')
+      const { data, error } = await supabase.rpc('duplicate_project', { source_project_id: id })
       if (error) throw error
       const project = data as Project
       if (get().ownerId === ownerId) {
