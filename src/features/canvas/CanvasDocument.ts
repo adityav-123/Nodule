@@ -25,7 +25,7 @@ function describeError(cause: unknown, fallback: string) {
     const error = cause as { message?: unknown; details?: unknown; hint?: unknown; code?: unknown; status?: unknown }
     const message = typeof error.message === 'string' ? error.message : ''
     if (error.code === '23514' && message.includes('items_type_check')) {
-      return 'The canvas tools migration is missing. Run 202612270003_canvas_tools.sql in Supabase, then retry.'
+      return 'This item type is not enabled in Supabase. Apply the latest canvas migration in README, then retry.'
     }
     if (cause instanceof Error && !error.details && !error.hint && !error.code) return cause.message
     const details = typeof error.details === 'string' && error.details !== message ? error.details : ''
@@ -318,14 +318,25 @@ export class CanvasDocument {
     return { ...item, content: { ...item.content, frameId: frame?.id } }
   }
 
-  create(type: 'text' | 'note' | 'frame', x: number, y: number, content?: CanvasItem['content']) {
+  create(type: 'text' | 'note' | 'frame' | 'table' | 'todo' | 'checklist' | 'code', x: number, y: number, content?: CanvasItem['content']) {
     const now = new Date().toISOString()
     const maxZ = Math.max(0, ...[...this.items.values()].map((item) => item.z_index))
+    const dimensions = {
+      text: [320, 220], note: [240, 190], frame: [520, 360],
+      table: [420, 240], todo: [300, 240], checklist: [300, 240], code: [420, 260],
+    }[type]
+    const defaults: Record<typeof type, CanvasItem['content']> = {
+      text: { html: '<p></p>' }, note: { text: '' }, frame: { title: 'New category', collapsed: false },
+      table: { title: 'Table', cells: [['', '', ''], ['', '', ''], ['', '', '']] },
+      todo: { title: 'To do', tasks: [{ id: crypto.randomUUID(), text: '', done: false }] },
+      checklist: { title: 'Checklist', tasks: [{ id: crypto.randomUUID(), text: '', done: false }] },
+      code: { title: 'Code snippet', language: '', code: '' },
+    }
     const item: CanvasItem = {
       id: crypto.randomUUID(), project_id: this.projectId, user_id: this.userId, type,
-      x, y, width: type === 'frame' ? 520 : type === 'note' ? 240 : 320, height: type === 'frame' ? 360 : type === 'note' ? 190 : 220,
+      x, y, width: dimensions[0], height: dimensions[1],
       z_index: type === 'frame' ? Math.min(0, ...[...this.items.values()].map((entry) => entry.z_index)) - 1 : maxZ + 1,
-      content: content ?? (type === 'text' ? { html: '<p></p>' } : type === 'note' ? { text: '' } : { title: 'New category', collapsed: false }),
+      content: content ?? defaults[type],
       storage_path: null, created_at: now, updated_at: null, deleted_at: null,
     }
     this.change(type === 'frame' ? item : this.attachToFrame(item))

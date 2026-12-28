@@ -53,6 +53,12 @@ async function main() {
     assert.ifError(copiedItems.error)
     assert.equal(copiedItems.data?.length, 1, 'Duplicate should copy the text item')
 
+    const { data: tableItem, error: tableError } = await a.from('items')
+      .insert({ project_id: project.id, type: 'table', content: { title: 'Private table', cells: [['A only']] } })
+      .select('id, user_id').single()
+    if (tableError) throw tableError
+    assert.equal(tableItem.user_id, aId)
+
     const { error: uploadError } = await a.storage.from('project-files')
       .upload(path, new Blob(['Private test file'], { type: 'text/plain' }))
     if (uploadError) throw uploadError
@@ -69,6 +75,9 @@ async function main() {
     const otherItem = await b.from('items').select('id').eq('id', item.id)
     assert.ifError(otherItem.error)
     assert.deepEqual(otherItem.data, [], 'Account B read account A item')
+    const otherTable = await b.from('items').select('id, content').eq('id', tableItem.id)
+    assert.ifError(otherTable.error)
+    assert.deepEqual(otherTable.data, [], 'Account B read account A table')
 
     const otherUpdate = await b.from('projects').update({ title: 'Changed by B' })
       .eq('id', project.id).select('id')

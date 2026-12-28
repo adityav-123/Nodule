@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { canvasDocument } from './CanvasDocument'
 import MediaCard from './MediaCard'
+import StructuredCard from './StructuredCard'
 import { sanitizeHtml } from './richText'
 import type { CanvasItem, CanvasStatus } from './types'
 
@@ -12,6 +13,7 @@ type Drag =
   | { kind: 'resize'; startX: number; startY: number; item: CanvasItem }
   | { kind: 'draw'; points: [number, number][]; path: string }
   | { kind: 'erase'; ids: Set<string> }
+  | { kind: 'marquee'; startX: number; startY: number; previousIds: string[] }
 
 const minZoom = 0.25
 const maxZoom = 2.5
@@ -40,6 +42,7 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
   const viewportRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const drawingPathRef = useRef<SVGPathElement>(null)
+  const marqueeRef = useRef<HTMLDivElement>(null)
   const initialFitRef = useRef(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const viewRef = useRef<View>({ x: 0, y: 0, zoom: 1 })
@@ -54,9 +57,11 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
   const [dropActive, setDropActive] = useState(false)
   const [captureError, setCaptureError] = useState('')
   const [capturing, setCapturing] = useState(false)
-  const [tool, setTool] = useState<'select' | 'pen' | 'eraser'>('select')
+  const [tool, setTool] = useState<'select' | 'pen' | 'eraser' | 'eyedropper'>('select')
   const [penWidth, setPenWidth] = useState(3)
   const [viewReady, setViewReady] = useState(false)
+  const [pickedColor, setPickedColor] = useState('')
+  const [copyMessage, setCopyMessage] = useState('')
 
   const setViewport = useCallback((next: View) => {
     viewRef.current = next
@@ -121,14 +126,15 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
     return { x: (clientX - rect.left - current.x) / current.zoom, y: (clientY - rect.top - current.y) / current.zoom }
   }
 
-  function creationPoint(type: 'text' | 'note' | 'frame' = 'text') {
+  function creationPoint(type: 'text' | 'note' | 'frame' | 'table' | 'todo' | 'checklist' | 'code' = 'text') {
     const rect = viewportRef.current!.getBoundingClientRect()
     const point = lastCursor.current ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
     const world = worldPoint(point.x, point.y)
-    return { x: Math.round(world.x - (type === 'frame' ? 260 : type === 'text' ? 160 : 120)), y: Math.round(world.y - (type === 'frame' ? 180 : type === 'text' ? 110 : 95)) }
+    const dimensions = { text: [320, 220], note: [240, 190], frame: [520, 360], table: [420, 240], todo: [300, 240], checklist: [300, 240], code: [420, 260] }[type]
+    return { x: Math.round(world.x - dimensions[0] / 2), y: Math.round(world.y - dimensions[1] / 2) }
   }
 
-  function addItem(type: 'text' | 'note' | 'frame', point = creationPoint(type), content?: CanvasItem['content']) {
+  function addItem(type: 'text' | 'note' | 'frame' | 'table' | 'todo' | 'checklist' | 'code', point = creationPoint(type), content?: CanvasItem['content']) {
     if (!snapshot.ready) return
     const id = documentModel.create(type, point.x, point.y, content)
     setSelectedIds([id])
@@ -230,6 +236,31 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
     dragRef.current = { kind: 'pan', startX: event.clientX, startY: event.clientY, view: viewRef.current }
   }
 
+  function updateMarquee(startX: number, startY: number, endX: number, endY: number) {
+    const rect = viewportRef.current!.getBoundingClientRect()
+    const left = clamp(Math.min(startX, endX) - rect.left, 0, rect.width)
+    const top = clamp(Math.min(startY, endY) - rect.top, 0, rect.height)
+    const right = clamp(Math.max(startX, endX) - rect.left, 0, rect.width)
+    const bottom = clamp(Math.max(startY, endY) - rect.top, 0, rect.height)
+    const element = marqueeRef.current
+    if (element) {
+      element.style.display = 'block'
+      element.style.left = `${left}px`
+      element.style.top = `${top}px`
+      element.style.width = `${right - left}px`
+      element.style.height = `${bottom - top}px`
+    }
+  }
+
+  function beginMarquee(event: ReactPointerEvent<HTMLDivElement>) {
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    dragRef.current = { kind: 'marquee', startX: event.clientX, startY: event.clientY, previousIds: event.shiftKey ? selectedIds : [] }
+    updateMarquee(event.clientX, event.clientY, event.clientX, event.clientY)
+    if (!event.shiftKey) setSelectedIds([])
+    setEditingId(null)
+  }
+
   function beginMove(event: ReactPointerEvent<Element>, item: CanvasItem) {
     event.stopPropagation()
     if (spaceHeld.current || event.button === 1) { beginPan(event); return }
@@ -259,6 +290,7 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
     lastCursor.current = { x: event.clientX, y: event.clientY }
     const drag = dragRef.current
     if (!drag) return
+    if (drag.kind === 'marquee') { updateMarquee(drag.startX, drag.startY, event.clientX, event.clientY); return }
     if (drag.kind === 'erase') { eraseAt(event.clientX, event.clientY, drag.ids); return }
     if (drag.kind === 'draw') {
       const point = worldPoint(event.clientX, event.clientY)
@@ -292,6 +324,23 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
     const drag = dragRef.current
     if (!drag) return
     dragRef.current = null
+    if (drag.kind === 'marquee') {
+      if (marqueeRef.current) marqueeRef.current.style.display = 'none'
+      if (event.type === 'pointercancel' || Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) {
+        setSelectedIds(drag.previousIds)
+        return
+      }
+      const start = worldPoint(drag.startX, drag.startY)
+      const end = worldPoint(event.clientX, event.clientY)
+      const left = Math.min(start.x, end.x)
+      const top = Math.min(start.y, end.y)
+      const right = Math.max(start.x, end.x)
+      const bottom = Math.max(start.y, end.y)
+      const hits = displayedItems.filter((item) => item.x < right && item.x + item.width > left && item.y < bottom && item.y + displayHeight(item) > top)
+        .map((item) => item.id)
+      setSelectedIds([...new Set([...drag.previousIds, ...hits])])
+      return
+    }
     if (drag.kind === 'erase') { if (drag.ids.size) documentModel.remove([...drag.ids]); return }
     if (drag.kind === 'draw') {
       const point = worldPoint(event.clientX, event.clientY)
@@ -332,8 +381,47 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
     if (id) { ids.add(id); target!.style.opacity = '.25' }
   }
 
+  async function startEyedropper() {
+    setCaptureError('')
+    const NativeEyeDropper = (window as typeof window & { EyeDropper?: new () => { open(): Promise<{ sRGBHex: string }> } }).EyeDropper
+    if (!NativeEyeDropper) { setTool('eyedropper'); return }
+    try {
+      const result = await new NativeEyeDropper().open()
+      setPickedColor(result.sRGBHex.toUpperCase())
+      setCopyMessage('')
+      setTool('select')
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === 'AbortError') { setTool('select'); return }
+      setCaptureError('Screen color picking failed. Try clicking an image on the canvas instead.')
+      setTool('eyedropper')
+    }
+  }
+
+  async function sampleFromImage(image: HTMLImageElement, clientX: number, clientY: number) {
+    const id = image.closest('[data-canvas-item]')?.getAttribute('data-canvas-item')
+    const item = id ? itemMap.get(id) : null
+    if (!item || item.type !== 'image') return
+    try {
+      const { sampleImageColor } = await import('./sampleImageColor')
+      const hex = await sampleImageColor(item, image, clientX, clientY, documentModel)
+      setPickedColor(hex)
+      setCopyMessage('')
+      setCaptureError('')
+      setTool('select')
+    } catch (cause) {
+      setCaptureError(cause instanceof Error ? cause.message : 'Could not pick a color from this image.')
+    }
+  }
+
+  async function copyPickedColor() {
+    try {
+      await navigator.clipboard.writeText(pickedColor)
+      setCopyMessage('Copied')
+    } catch { setCopyMessage('Select the hex value to copy') }
+  }
+
   const conflict = snapshot.conflicts[0]
-  return <div className={`canvas-viewport ${dropActive ? 'drop-active' : ''} ${tool === 'pen' ? 'pen-active' : ''} ${tool === 'eraser' ? 'eraser-active' : ''}`} ref={viewportRef} onDragOver={(event) => {
+  return <div className={`canvas-viewport ${dropActive ? 'drop-active' : ''} ${tool === 'pen' ? 'pen-active' : ''} ${tool === 'eraser' ? 'eraser-active' : ''} ${tool === 'eyedropper' ? 'eyedropper-active' : ''}`} ref={viewportRef} onDragOver={(event) => {
     if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDropActive(true) }
   }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropActive(false) }}
     onDrop={(event) => {
@@ -343,9 +431,15 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
       void captureFiles([...event.dataTransfer.files], { x: Math.round(point.x), y: Math.round(point.y) })
     }} onPointerDownCapture={(event) => {
       if (tool === 'select' || !snapshot.ready || event.button !== 0 || spaceHeld.current ||
-        (event.target instanceof Element && event.target.closest('.canvas-tools, .selection-tools, .zoom-control, .canvas-messages, .canvas-conflict'))) return
+        (event.target instanceof Element && event.target.closest('.canvas-tools, .selection-tools, .zoom-control, .canvas-messages, .canvas-conflict, .eyedropper-result'))) return
       event.preventDefault()
       event.stopPropagation()
+      if (tool === 'eyedropper') {
+        const image = event.target instanceof Element ? event.target.closest<HTMLImageElement>('.image-preview img') : null
+        if (image) void sampleFromImage(image, event.clientX, event.clientY)
+        else setCaptureError('Click on an image to pick a color.')
+        return
+      }
       event.currentTarget.setPointerCapture(event.pointerId)
       if (tool === 'eraser') {
         const ids = new Set<string>()
@@ -362,7 +456,7 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
     if (tool !== 'select') return
     if (event.target !== event.currentTarget && event.target !== stageRef.current) return
     if (spaceHeld.current || event.button === 1) beginPan(event)
-    else if (event.button === 0) { setSelectedIds([]); setEditingId(null) }
+    else if (event.button === 0) beginMarquee(event)
   }} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp}
     onDoubleClick={(event) => {
       if (tool !== 'select' || (event.target !== event.currentTarget && event.target !== stageRef.current)) return
@@ -421,7 +515,7 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
         </div>
         {!item.content.collapsed && <div className="frame-placeholder">Paste or drop things here</div>}
         {!item.content.collapsed && <button type="button" className="resize-handle" aria-label="Resize category" onPointerDown={(event) => beginResize(event, item)} />}
-      </div> : <div key={item.id} data-canvas-item={item.id} className={`canvas-item ${item.type === 'note' ? 'thought-note' : 'text-item'} ${selectedIds.includes(item.id) ? 'is-selected' : ''}`}
+      </div> : <div key={item.id} data-canvas-item={item.id} className={`canvas-item ${item.type === 'note' ? 'thought-note' : ['table', 'todo', 'checklist', 'code'].includes(item.type) ? 'structured-item' : 'text-item'} ${selectedIds.includes(item.id) ? 'is-selected' : ''}`}
         style={{ width: item.width, height: item.height, zIndex: item.z_index, transform: `translate3d(${item.x}px, ${item.y}px, 0)` }}
         onPointerDown={(event) => { if (event.target === event.currentTarget) { event.stopPropagation(); setSelectedIds(event.shiftKey ? selectedIds.includes(item.id) ? selectedIds.filter((id) => id !== item.id) : [...selectedIds, item.id] : [item.id]) } }}>
         <div className="item-handle" onPointerDown={(event) => beginMove(event, item)} aria-label={`Move ${item.type} item`}>
@@ -429,7 +523,9 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
         </div>
         {item.type === 'image' || item.type === 'file' ? <div className="media-item-body" onPointerDown={(event) => { event.stopPropagation(); if (spaceHeld.current) beginPan(event); else setSelectedIds(event.shiftKey ? selectedIds.includes(item.id) ? selectedIds.filter((id) => id !== item.id) : [...selectedIds, item.id] : [item.id]) }}>
           <MediaCard item={item} documentModel={documentModel} upload={snapshot.uploads.find((upload) => upload.id === item.id)} onFocus={() => setSelectedIds([item.id])} />
-        </div> : item.type === 'note' ? <textarea className="note-body" aria-label="Thought note" placeholder="What were you thinking?" value={item.content.text ?? ''} onPointerDown={(event) => { if (spaceHeld.current) { event.stopPropagation(); beginPan(event) } }}
+        </div> : item.type === 'table' || item.type === 'todo' || item.type === 'checklist' || item.type === 'code' ?
+          <StructuredCard item={item} documentModel={documentModel} onFocus={() => setSelectedIds([item.id])} />
+          : item.type === 'note' ? <textarea className="note-body" aria-label="Thought note" placeholder="What were you thinking?" value={item.content.text ?? ''} onPointerDown={(event) => { if (spaceHeld.current) { event.stopPropagation(); beginPan(event) } }}
           onFocus={() => setSelectedIds([item.id])} onChange={(event) => documentModel.change({ ...item, content: { ...item.content, text: event.target.value } }, `note:${item.id}`)} />
           : editingId === item.id ? <Suspense fallback={<div className="item-body">Opening editor…</div>}><RichTextEditor html={item.content.html ?? ''}
             onChange={(html) => documentModel.change({ ...item, content: { ...item.content, html } }, `text:${item.id}`)} onFinish={() => setEditingId(null)} /></Suspense>
@@ -440,15 +536,24 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
       <svg className="canvas-drawing" aria-hidden="true"><path ref={drawingPathRef} fill="none" stroke="currentColor" strokeWidth={penWidth} strokeLinecap="round" strokeLinejoin="round" /></svg>
     </div>
 
+    <div ref={marqueeRef} className="selection-marquee" aria-hidden="true" />
+
     <div className="canvas-tools" onPointerDown={(event) => event.stopPropagation()}>
       <button type="button" onClick={() => addItem('text')} disabled={!snapshot.ready}>+ Text</button>
       <button type="button" onClick={() => addItem('note')} disabled={!snapshot.ready}>+ Thought</button>
       <button type="button" onClick={() => addItem('frame')} disabled={!snapshot.ready}>+ Category</button>
       <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!snapshot.ready}>+ Image / File</button>
+      <details className="canvas-add-menu"><summary>+ More</summary><div>
+        <button type="button" onClick={(event) => { addItem('table'); event.currentTarget.closest('details')?.removeAttribute('open') }} disabled={!snapshot.ready}>Table</button>
+        <button type="button" onClick={(event) => { addItem('todo'); event.currentTarget.closest('details')?.removeAttribute('open') }} disabled={!snapshot.ready}>To-do list</button>
+        <button type="button" onClick={(event) => { addItem('checklist'); event.currentTarget.closest('details')?.removeAttribute('open') }} disabled={!snapshot.ready}>Checklist</button>
+        <button type="button" onClick={(event) => { addItem('code'); event.currentTarget.closest('details')?.removeAttribute('open') }} disabled={!snapshot.ready}>Code snippet</button>
+      </div></details>
       <span className="tool-separator" />
-      <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} onClick={() => setTool('select')}>Select</button>
+      <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} title="Drag empty space to select multiple items" onClick={() => setTool('select')}>Select</button>
       <button type="button" className={tool === 'pen' ? 'is-active' : ''} aria-pressed={tool === 'pen'} onClick={() => setTool('pen')}>Pen</button>
       <button type="button" className={tool === 'eraser' ? 'is-active' : ''} aria-pressed={tool === 'eraser'} onClick={() => setTool('eraser')}>Eraser</button>
+      <button type="button" className={tool === 'eyedropper' ? 'is-active' : ''} aria-pressed={tool === 'eyedropper'} onClick={() => void startEyedropper()}>Eyedropper</button>
       {tool === 'pen' && <select aria-label="Pen width" value={penWidth} onChange={(event) => setPenWidth(Number(event.target.value))}><option value={2}>Fine</option><option value={3}>Medium</option><option value={6}>Bold</option></select>}
       <input ref={fileInputRef} className="visually-hidden" type="file" multiple onChange={(event) => { void captureFiles([...(event.target.files ?? [])]); event.target.value = '' }} />
       <span className="tool-separator" />
@@ -458,10 +563,19 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
       <button type="button" onClick={() => fitAll()} title="Fit all items">Fit all</button>
     </div>
 
+    {(tool === 'eyedropper' || pickedColor) && <div className="eyedropper-result" onPointerDown={(event) => event.stopPropagation()}>
+      {tool === 'eyedropper' && <span>Click an image to sample a color · Esc to cancel</span>}
+      {pickedColor && <><span className="picked-swatch" style={{ backgroundColor: pickedColor }} aria-hidden="true" />
+        <input aria-label="Picked color hex value" readOnly value={pickedColor} onFocus={(event) => event.target.select()} />
+        <button type="button" onClick={() => void copyPickedColor()}>Copy hex</button>
+        <button type="button" aria-label="Dismiss picked color" onClick={() => setPickedColor('')}>×</button>
+        <span role="status">{copyMessage}</span></>}
+    </div>}
+
     <div className="zoom-control" onPointerDown={(event) => event.stopPropagation()}>
-      <button type="button" aria-label="Zoom out" onClick={() => zoomTo(view.zoom - .1)}>−</button>
-      <input type="range" aria-label="Canvas zoom" min={25} max={250} step={1} value={Math.round(view.zoom * 100)} onChange={(event) => zoomTo(Number(event.target.value) / 100)} />
       <button type="button" aria-label="Zoom in" onClick={() => zoomTo(view.zoom + .1)}>+</button>
+      <input type="range" aria-label="Canvas zoom" min={25} max={250} step={1} value={Math.round(view.zoom * 100)} onChange={(event) => zoomTo(Number(event.target.value) / 100)} />
+      <button type="button" aria-label="Zoom out" onClick={() => zoomTo(view.zoom - .1)}>-</button>
       <span>{Math.round(view.zoom * 100)}%</span>
     </div>
 
@@ -475,7 +589,7 @@ export default function Canvas({ userId, projectId, onStatusChange, onSaved }: {
       <button type="button" onClick={() => { documentModel.remove(selectedIds); setSelectedIds([]) }}>Delete</button>
     </div>}
 
-    {snapshot.ready && liveItems.length === 0 && <div className="canvas-empty-state"><p className="eyebrow">A blank canvas</p><h2>Paste anything to start.</h2><p>Drop an image or file, double-click for text, or add a thought note above.</p></div>}
+    {snapshot.ready && liveItems.length === 0 && <div className="canvas-empty-state"><p className="eyebrow">A blank canvas</p><h2>Paste anything to start.</h2><p>Drop a file, double-click for text, or use More for tables, lists, and code.</p></div>}
     {(capturing || snapshot.error || snapshot.backupError || captureError || failedUploads.length > 0) && <div className="canvas-messages">
       {capturing && <div className="canvas-notice" role="status">Adding files to local backup…</div>}
       {snapshot.error && <div className="canvas-notice" role="alert">Cloud sync needs attention: {snapshot.error}<button type="button" onClick={() => documentModel.retry()}>Retry</button></div>}

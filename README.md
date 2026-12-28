@@ -1,6 +1,6 @@
 # Nodule
 
-A quiet place for project ideas. Nodule includes authentication, project management, and a freeform canvas for text, thought notes, categories, drawings, images, and files with local draft recovery. Deleted canvas items can be purged after 30 days when the scheduled cleanup is configured.
+A quiet place for project ideas. Nodule includes authentication, project management, and a freeform canvas for text, thought notes, categories, tables, lists, code snippets, drawings, images, and files with local draft recovery. Deleted canvas items can be purged after 30 days when the scheduled cleanup is configured.
 
 ## Local setup
 
@@ -116,3 +116,14 @@ Set up the scheduled cleanup in the same Supabase project that Nodule uses:
 4. Open [`supabase/setup/schedule_item_retention.sql.example`](supabase/setup/schedule_item_retention.sql.example), replace its project URL and token placeholders, then run it in the SQL Editor. It stores the URL and limited-purpose token in Supabase Vault and schedules a daily invocation at **03:00 UTC**. Keep the filled-in copy out of Git. The job processes up to 1,000 expired rows and 100 file paths each day; any backlog continues on later runs.
 
 To test safely, create a disposable project with an image, wait for **Saved**, and delete only that image card. Record its item ID and Storage path, then in the SQL Editor set **that test row** to be 31 days old: `update public.items set deleted_at = now() - interval '31 days' where id = 'TEST_ITEM_UUID' and deleted_at is not null;`. Invoke the function once from **Edge Functions → purge-canvas-items → Test** using `POST` and the `x-nodule-cleanup-token` header, or wait for the daily job. The response should report one purged item and its file paths; the test row and its original/thumbnail should disappear. An active image and any copy sharing the same file path must remain usable. Check the function logs if `failedFiles` is nonzero.
+
+## Structured canvas tools
+
+Before deploying these tools, run [`supabase/migrations/202612280001_structured_canvas_items.sql`](supabase/migrations/202612280001_structured_canvas_items.sql) in the **same Supabase project's SQL Editor**. It permits table, to-do, checklist, and code items in the existing RLS-protected `items` table. No new package, bucket, or environment variable is needed. Redeploy Nodule after the migration succeeds.
+
+To test:
+
+1. Use **+ More** to add a table, to-do list, checklist, and code snippet. Edit cells and paste a range from a spreadsheet into a table. Add/remove rows and columns, check tasks, paste code, and copy it. Wait for **Saved**, refresh, and confirm every edit remains. Try Undo and Redo while the canvas is focused.
+2. Drag from empty canvas space to draw a translucent selection rectangle over several cards. Shift-drag from empty space to add more cards to the selection. Move, duplicate, and delete the group; Space-drag should still pan.
+3. Click **Eyedropper**. In Chrome/Edge, pick a screen color. In Safari/Firefox, click an image card to sample its pixel. Copy the displayed hex value. Image sampling uses the private file through the signed-in user's Storage access.
+4. Duplicate a project containing these cards, open the copy, and check its contents. Create or use two separate test accounts and run `npm run test:rls` again; it now checks that account B cannot read account A's table as well as the original project and file checks. The test needs the new migration applied first.

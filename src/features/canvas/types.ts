@@ -2,7 +2,7 @@ export type CanvasItem = {
   id: string
   project_id: string
   user_id: string
-  type: 'text' | 'note' | 'image' | 'file' | 'frame' | 'stroke' | 'arrow'
+  type: 'text' | 'note' | 'image' | 'file' | 'frame' | 'stroke' | 'arrow' | 'table' | 'todo' | 'checklist' | 'code'
   x: number
   y: number
   width: number
@@ -25,6 +25,10 @@ export type CanvasItem = {
     strokeWidth?: number
     fromId?: string
     toId?: string
+    cells?: string[][]
+    tasks?: { id: string; text: string; done: boolean }[]
+    code?: string
+    language?: string
   }
   storage_path: string | null
   created_at: string
